@@ -271,6 +271,13 @@ impl CraftingSystem {
             output: ItemType::Block(Torch),
             output_count: 4,
         });
+
+        // Glass: 1 sand (shapeless, represents smelting)
+        self.recipes.push(Recipe {
+            pattern: RecipePattern::Shapeless(vec![B(Sand)]),
+            output: ItemType::Block(Glass),
+            output_count: 1,
+        });
     }
 
     pub fn recipe_count(&self) -> usize {

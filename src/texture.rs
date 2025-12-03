@@ -1,7 +1,7 @@
 use wgpu::util::DeviceExt;
 
 pub const TILE_SIZE: u32 = 16;
-pub const ATLAS_COLS: u32 = 39;
+pub const ATLAS_COLS: u32 = 40;
 pub const ATLAS_ROWS: u32 = 1;
 pub const ATLAS_WIDTH: u32 = TILE_SIZE * ATLAS_COLS;
 pub const ATLAS_HEIGHT: u32 = TILE_SIZE * ATLAS_ROWS;
@@ -151,6 +151,7 @@ fn generate_tiles(pixels: &mut [u8]) {
         let alpha = leaves_alpha(gx, gy, lx, ly);
         [color[0], color[1], color[2], alpha]
     });
+    fill_tile_rgba(pixels, 39, 0, glass_pattern);
     fill_tile(pixels, 8, 0, coal_ore_pattern);
     fill_tile(pixels, 9, 0, iron_ore_pattern);
     fill_tile_rgba(pixels, 10, 0, water_pattern);
@@ -586,6 +587,35 @@ fn leaves_alpha(gx: u32, gy: u32, lx: u32, ly: u32) -> f32 {
         coverage.clamp(0.1, 0.9)
     }
 }
+
+fn glass_pattern(gx: u32, gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let u = lx as f32 / TILE_SIZE as f32;
+    let v = ly as f32 / TILE_SIZE as f32;
+
+    // Frame
+    let border = if u < 0.0625 || u > 0.9375 || v < 0.0625 || v > 0.9375 {
+        1.0
+    } else {
+        0.0
+    };
+
+    // Streaks
+    let streak = if (u + v * 0.5 - 0.5).abs() < 0.05 {
+        0.3
+    } else if (u + v * 0.5 - 0.9).abs() < 0.03 {
+        0.2
+    } else {
+        0.0
+    };
+
+    let noise_val = (noise(gx, gy, 123) - 0.5) * 0.05;
+
+    let alpha = (border * 0.4 + streak * 0.3 + 0.05 + noise_val).clamp(0.0, 0.6);
+    let color = [0.9, 0.95, 1.0]; // Light blueish tint
+
+    [color[0], color[1], color[2], alpha]
+}
+
 fn coal_ore_pattern(gx: u32, gy: u32, lx: u32, ly: u32) -> [f32; 3] {
     let stone = stone_pattern(gx, gy, lx, ly);
     let cluster = fbm_signed(gx / 2, gy / 2, 359);
