@@ -24,6 +24,7 @@ pub enum BlockType {
     VoltageSource,
     Ground,
     Torch,
+    Glass,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -222,7 +223,7 @@ pub struct BlockInfo {
     pub render_kind: RenderKind,
 }
 
-pub const VARIANT_COUNT: usize = 23;
+pub const VARIANT_COUNT: usize = 24;
 
 const BLOCK_INFOS: [BlockInfo; VARIANT_COUNT] = [
     BlockInfo {
@@ -431,6 +432,15 @@ const BLOCK_INFOS: [BlockInfo; VARIANT_COUNT] = [
         light_emission: 0.93, // 14/15 light level (almost maximum)
         textures: TextureRule::uniform((20, 0)),
         render_kind: RenderKind::Cross,
+    },
+    BlockInfo {
+        name: "Glass",
+        is_solid: true,
+        occludes: false,
+        hardness: 0.3,
+        light_emission: 0.0,
+        textures: TextureRule::uniform((39, 0)),
+        render_kind: RenderKind::Solid,
     },
 ];
 
