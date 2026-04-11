@@ -557,7 +557,7 @@ fn append_cross_block(mesh: &mut MeshData, x: i32, y: i32, z: i32, block: BlockT
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
             Vertex {
                 position: positions[1],
@@ -566,7 +566,7 @@ fn append_cross_block(mesh: &mut MeshData, x: i32, y: i32, z: i32, block: BlockT
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
             Vertex {
                 position: positions[2],
@@ -575,7 +575,7 @@ fn append_cross_block(mesh: &mut MeshData, x: i32, y: i32, z: i32, block: BlockT
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
             Vertex {
                 position: positions[3],
@@ -584,7 +584,7 @@ fn append_cross_block(mesh: &mut MeshData, x: i32, y: i32, z: i32, block: BlockT
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
         ]);
     }
@@ -1264,7 +1264,7 @@ fn append_cross_billboard(
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
             Vertex {
                 position: positions[1],
@@ -1273,7 +1273,7 @@ fn append_cross_billboard(
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
             Vertex {
                 position: positions[2],
@@ -1282,7 +1282,7 @@ fn append_cross_billboard(
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
             Vertex {
                 position: positions[3],
@@ -1291,7 +1291,7 @@ fn append_cross_billboard(
                 material,
 
                 tint: [1.0, 1.0, 1.0],
-            light: 15.0,
+                light: 15.0,
             },
         ]);
     }
@@ -1561,7 +1561,8 @@ fn append_component_mesh(
                 } else {
                     Vector3::new(0.0, 1.0, 0.0)
                 };
-                let face_tangent = (face_tangent - face_normal * face_tangent.dot(face_normal)).normalize();
+                let face_tangent =
+                    (face_tangent - face_normal * face_tangent.dot(face_normal)).normalize();
                 let face_bitangent = face_normal.cross(face_tangent).normalize();
 
                 emit_connection_plate(
@@ -2551,7 +2552,7 @@ fn push_oriented_box_faces(
             uv: [u_min + u0 * du, v_min + v0 * dv],
             material,
             tint,
-                light: 15.0,
+            light: 15.0,
         };
         let vertex1 = Vertex {
             position: [world1.x, world1.y, world1.z],
@@ -2559,7 +2560,7 @@ fn push_oriented_box_faces(
             uv: [u_min + u1 * du, v_min + v1 * dv],
             material,
             tint,
-                light: 15.0,
+            light: 15.0,
         };
         let vertex2 = Vertex {
             position: [world2.x, world2.y, world2.z],
@@ -2567,7 +2568,7 @@ fn push_oriented_box_faces(
             uv: [u_min + u2 * du, v_min + v2 * dv],
             material,
             tint,
-                light: 15.0,
+            light: 15.0,
         };
         let vertex3 = Vertex {
             position: [world3.x, world3.y, world3.z],
@@ -2575,7 +2576,7 @@ fn push_oriented_box_faces(
             uv: [u_min + u3 * du, v_min + v3 * dv],
             material,
             tint,
-                light: 15.0,
+            light: 15.0,
         };
 
         mesh.push_quad([vertex0, vertex1, vertex2, vertex3]);

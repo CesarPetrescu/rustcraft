@@ -1,4 +1,6 @@
+use crate::chunk::CHUNK_SIZE;
 use crate::item::ItemType;
+use crate::world::ChunkPos;
 use cgmath::{Point3, Vector3};
 
 /// Represents an item entity in the world (dropped item with physics)
@@ -7,9 +9,9 @@ pub struct ItemEntity {
     pub position: Point3<f32>,
     pub velocity: Vector3<f32>,
     pub item: ItemType,
-    pub age: f32,           // Time alive in seconds
-    pub pickup_delay: f32,  // Time before can be picked up
-    pub rotation: f32,      // Y-axis rotation for spinning effect
+    pub age: f32,          // Time alive in seconds
+    pub pickup_delay: f32, // Time before can be picked up
+    pub rotation: f32,     // Y-axis rotation for spinning effect
 }
 
 impl ItemEntity {
@@ -20,11 +22,11 @@ impl ItemEntity {
         // Use system time + position for seed to get true randomness
         let seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_nanos() as u64;
-        let pos_seed = ((position.x * 1000.0) as i64 +
-                       (position.y * 1000.0) as i64 +
-                       (position.z * 1000.0) as i64) as u64;
+        let pos_seed = ((position.x * 1000.0) as i64
+            + (position.y * 1000.0) as i64
+            + (position.z * 1000.0) as i64) as u64;
         let combined_seed = seed.wrapping_add(pos_seed);
 
         // Simple LCG for random numbers
@@ -35,19 +37,19 @@ impl ItemEntity {
         };
 
         let velocity = Vector3::new(
-            (next_rand() - 0.5) * 2.0,  // Random X velocity (-1 to 1)
-            3.0 + next_rand() * 2.0,     // Pop upward (3-5)
-            (next_rand() - 0.5) * 2.0,  // Random Z velocity (-1 to 1)
+            (next_rand() - 0.5) * 2.0, // Random X velocity (-1 to 1)
+            3.0 + next_rand() * 2.0,   // Pop upward (3-5)
+            (next_rand() - 0.5) * 2.0, // Random Z velocity (-1 to 1)
         );
 
-        let rotation = next_rand() * 6.28;  // Random starting rotation
+        let rotation = next_rand() * 6.28; // Random starting rotation
 
         Self {
             position,
             velocity,
             item,
             age: 0.0,
-            pickup_delay: 0.5,  // 0.5 second delay before pickup
+            pickup_delay: 0.5, // 0.5 second delay before pickup
             rotation,
         }
     }
@@ -83,13 +85,20 @@ impl ItemEntity {
             self.position.z + self.velocity.z * dt,
         );
 
+        let new_block_x = new_pos.x.floor() as i32;
+        let new_block_z = new_pos.z.floor() as i32;
+        let new_chunk = ChunkPos {
+            x: new_block_x.div_euclid(CHUNK_SIZE as i32),
+            z: new_block_z.div_euclid(CHUNK_SIZE as i32),
+        };
+        if !world.chunks().contains_key(&new_chunk) {
+            return true;
+        }
+
         // Ground collision (check block below)
         let ground_y = new_pos.y.floor() as i32;
-        let ground_block = world.get_block(
-            new_pos.x.floor() as i32,
-            ground_y,
-            new_pos.z.floor() as i32,
-        );
+        let ground_block =
+            world.get_block(new_pos.x.floor() as i32, ground_y, new_pos.z.floor() as i32);
 
         if ground_block.is_solid() && new_pos.y < (ground_y as f32 + 1.0) {
             // Hit ground, bounce with energy loss

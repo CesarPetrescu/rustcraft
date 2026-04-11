@@ -15,6 +15,7 @@ mod profiler;
 mod raycast;
 mod renderer;
 mod texture;
+pub mod ui;
 mod world;
 
 use std::cell::Cell;
@@ -31,7 +32,16 @@ use entity::ItemEntity;
 use fluid_system::FluidSystem;
 use inventory::{Inventory, AVAILABLE_BLOCKS, HOTBAR_SIZE};
 use item::ItemType;
-use renderer::{Renderer, UiVertex};
+use renderer::Renderer;
+use ui::{
+    theme, ui_width, point_in_rect, UiGeometry, UiScaler,
+    DRAG_ICON_SIZE, FILTER_AREA_PADDING_Y, FILTER_CHIP_GAP, FILTER_CHIP_HEIGHT,
+    INVENTORY_COLS, INVENTORY_ICON_PAD, INVENTORY_ROWS, INVENTORY_SLOT_COUNT,
+    INVENTORY_SLOT_GAP, INVENTORY_SLOT_SIZE, INVENTORY_START_X, INVENTORY_START_Y,
+    PALETTE_COLS, PALETTE_ICON_PAD, PALETTE_SLOT_GAP, PALETTE_SLOT_SIZE,
+    SEARCH_FIELD_HEIGHT, SEARCH_FIELD_PADDING, UI_REFERENCE_ASPECT,
+    FILTER_AREA_PADDING_X,
+};
 use winit::{
     event::*,
     event_loop::EventLoop,
@@ -44,29 +54,9 @@ use crate::block::{Axis, BlockFace, BlockType};
 use crate::chunk::{CHUNK_HEIGHT, CHUNK_SIZE};
 use crate::electric::{BlockPos3, ComponentParams, ComponentTelemetry, ElectricalComponent};
 use crate::raycast::{raycast, RaycastHit};
-use crate::texture::atlas_uv_bounds;
+// atlas_uv_bounds moved to ui.rs
 
-const INVENTORY_COLS: usize = 3;
-const INVENTORY_ROWS: usize = 3;
-const INVENTORY_SLOT_COUNT: usize = INVENTORY_COLS * INVENTORY_ROWS;
-const INVENTORY_SLOT_SIZE: f32 = 0.072;
-const INVENTORY_SLOT_GAP: f32 = 0.018;
-const INVENTORY_START_X: f32 = 0.22;
-const INVENTORY_START_Y: f32 = 0.34;
-const INVENTORY_ICON_PAD: f32 = 0.006;
-const PALETTE_COLS: usize = 6;
-const PALETTE_SLOT_SIZE: f32 = 0.048;
-const PALETTE_SLOT_GAP: f32 = 0.016;
-const PALETTE_ICON_PAD: f32 = 0.006;
-#[allow(dead_code)]
-const DRAG_ICON_SIZE: f32 = 0.05;
-const UI_REFERENCE_ASPECT: f32 = 16.0 / 9.0;
-const FILTER_CHIP_HEIGHT: f32 = 0.034;
-const FILTER_CHIP_GAP: f32 = 0.012;
-const FILTER_AREA_PADDING_X: f32 = 0.02;
-const FILTER_AREA_PADDING_Y: f32 = 0.02;
-const SEARCH_FIELD_HEIGHT: f32 = 0.038;
-const SEARCH_FIELD_PADDING: f32 = 0.012;
+// Layout constants moved to ui.rs — imported above.
 
 struct PaletteCategory {
     name: &'static str,
@@ -134,7 +124,7 @@ const PALETTE_CATEGORIES: &[PaletteCategory] = &[
     },
 ];
 
-type Rect = ((f32, f32), (f32, f32));
+type Rect = ui::Rect;
 
 struct InventoryLayout {
     panel: Rect,
@@ -154,16 +144,7 @@ const FIXED_TICK_STEP: f32 = 1.0 / FIXED_TICK_RATE;
 const MAX_TICKS_PER_FRAME: usize = 6;
 const WATER_UPDATE_INTERVAL: u32 = 10; // Water updates every 10 ticks (6 times per second)
 
-fn ui_width(value: f32) -> f32 {
-    value / UI_REFERENCE_ASPECT
-}
-
-fn point_in_rect(point: (f32, f32), rect: Rect) -> bool {
-    point.0 >= (rect.0).0
-        && point.0 <= (rect.1).0
-        && point.1 >= (rect.0).1
-        && point.1 <= (rect.1).1
-}
+// ui_width() and point_in_rect() moved to ui.rs — imported above.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AttachmentTarget {
@@ -339,7 +320,11 @@ struct State<'window> {
 
 impl<'window> State<'window> {
     fn is_in_menu(&self) -> bool {
-        self.paused || self.inventory_open || self.config_editor.is_some() || self.settings_open || self.crafting_open
+        self.paused
+            || self.inventory_open
+            || self.config_editor.is_some()
+            || self.settings_open
+            || self.crafting_open
     }
 
     fn mark_ui_dirty(&mut self) {
@@ -471,18 +456,60 @@ impl<'window> State<'window> {
             return;
         }
         // Return items from crafting grid to inventory
+        let mut returned_items = Vec::new();
         for item in self.crafting_grid.iter_mut() {
             if let Some(i) = item.take() {
-                if let Some(slot) = self.inventory.first_empty_slot() {
-                    self.inventory.set_slot(slot, Some(i));
-                }
-                // If no empty slot, item is lost (could drop as entity instead)
+                returned_items.push(i);
             }
+        }
+        for item in returned_items {
+            self.store_or_drop_item(item);
         }
         self.crafting_open = false;
         self.exit_menu_mode_if_needed();
         self.mark_ui_dirty();
         println!("Crafting closed.");
+    }
+
+    fn item_drop_position(&self) -> Point3<f32> {
+        let direction = self.crosshair_direction();
+        let horizontal_len_sq = direction.x * direction.x + direction.z * direction.z;
+        let offset = if horizontal_len_sq > 1e-6 {
+            let inv_len = horizontal_len_sq.sqrt().recip();
+            Vector3::new(
+                direction.x * inv_len * 0.6,
+                0.0,
+                direction.z * inv_len * 0.6,
+            )
+        } else {
+            Vector3::new(0.0, 0.0, 0.6)
+        };
+
+        Point3::new(
+            self.camera.position.x + offset.x,
+            self.camera.position.y - PLAYER_EYE_HEIGHT * 0.5,
+            self.camera.position.z + offset.z,
+        )
+    }
+
+    fn drop_item_in_world(&mut self, item: ItemType) {
+        self.entities
+            .push(ItemEntity::new(self.item_drop_position(), item));
+    }
+
+    fn store_or_drop_item(&mut self, item: ItemType) {
+        if let Some(slot) = self.inventory.first_empty_slot() {
+            self.inventory.set_slot(slot, Some(item));
+        } else {
+            self.drop_item_in_world(item);
+            println!("Dropped {} because inventory is full.", item.name());
+        }
+    }
+
+    fn store_or_drop_multiple(&mut self, item: ItemType, count: usize) {
+        for _ in 0..count {
+            self.store_or_drop_item(item);
+        }
     }
 
     fn open_settings(&mut self) {
@@ -701,7 +728,7 @@ impl<'window> State<'window> {
 
     fn apply_display_settings(&mut self) {
         self.projection
-            .set_target_fov(Rad(self.settings_fov_deg.to_radians()));
+            .set_base_fov(Rad(self.settings_fov_deg.to_radians()));
         self.controller.set_sensitivity(self.settings_sensitivity);
         self.renderer.update_camera(&self.camera, &self.projection);
         self.mark_ui_dirty();
@@ -1190,23 +1217,25 @@ impl<'window> State<'window> {
                                 let x = grid_start_x + col as f32 * ui_width(slot_size + slot_gap);
                                 let y = grid_start_y + row as f32 * (slot_size + slot_gap);
 
-                                if cursor.0 >= x && cursor.0 <= x + ui_width(slot_size) &&
-                                   cursor.1 >= y && cursor.1 <= y + slot_size {
+                                if cursor.0 >= x
+                                    && cursor.0 <= x + ui_width(slot_size)
+                                    && cursor.1 >= y
+                                    && cursor.1 <= y + slot_size
+                                {
                                     // Clicked on grid slot - toggle item from hotbar/remove
                                     if self.crafting_grid[idx].is_some() {
                                         // Remove item from grid, put back in inventory
                                         if let Some(item) = self.crafting_grid[idx].take() {
-                                            if let Some(slot) = self.inventory.first_empty_slot() {
-                                                self.inventory.set_slot(slot, Some(item));
-                                                println!("Removed {} from crafting grid", item.name());
-                                            }
+                                            self.store_or_drop_item(item);
+                                            println!("Removed {} from crafting grid", item.name());
                                         }
                                     } else {
                                         // Place selected hotbar item in grid
                                         if let Some(item) = self.inventory.selected_item() {
                                             self.crafting_grid[idx] = Some(item);
                                             // Remove from hotbar
-                                            self.inventory.clear_slot(self.inventory.selected_slot_index());
+                                            self.inventory
+                                                .clear_slot(self.inventory.selected_slot_index());
                                             println!("Placed {} in crafting grid", item.name());
                                         }
                                     }
@@ -1220,21 +1249,18 @@ impl<'window> State<'window> {
                         let output_x = grid_start_x + ui_width(3.5 * (slot_size + slot_gap));
                         let output_y = grid_start_y + (slot_size + slot_gap);
 
-                        if cursor.0 >= output_x && cursor.0 <= output_x + ui_width(slot_size) &&
-                           cursor.1 >= output_y && cursor.1 <= output_y + slot_size {
+                        if cursor.0 >= output_x
+                            && cursor.0 <= output_x + ui_width(slot_size)
+                            && cursor.1 >= output_y
+                            && cursor.1 <= output_y + slot_size
+                        {
                             // Clicked on output - craft the item
                             if let Some((output_item, output_count)) =
-                                self.crafting_system.match_recipe(&self.crafting_grid) {
-                                // Clear crafting grid
+                                self.crafting_system.match_recipe(&self.crafting_grid)
+                            {
                                 self.crafting_grid = [None; 9];
-                                // Add output to inventory
-                                if let Some(slot) = self.inventory.first_empty_slot() {
-                                    // For now, just add one item (TODO: handle output_count > 1)
-                                    self.inventory.set_slot(slot, Some(output_item));
-                                    println!("Crafted {} (x{})", output_item.name(), output_count);
-                                } else {
-                                    println!("Inventory full! Can't craft.");
-                                }
+                                self.store_or_drop_multiple(output_item, output_count);
+                                println!("Crafted {} (x{})", output_item.name(), output_count);
                                 self.mark_ui_dirty();
                                 return true;
                             }
@@ -1253,21 +1279,30 @@ impl<'window> State<'window> {
             let face = BlockFace::from_normal_f32(hit.normal)
                 .or_else(|| BlockFace::from_normal_f32(-hit.normal))
                 .unwrap_or(BlockFace::Top);
+            let electrical_drop = self
+                .world
+                .electrical()
+                .component_at(
+                    BlockPos3::new(hit.block_pos.0, hit.block_pos.1, hit.block_pos.2),
+                    face,
+                )
+                .map(|component| component.block_type());
             if self.world.remove_electrical_face(
                 hit.block_pos.0,
                 hit.block_pos.1,
                 hit.block_pos.2,
                 face,
             ) {
+                if let Some(block_type) = electrical_drop {
+                    self.drop_item_in_world(ItemType::Block(block_type));
+                }
                 self.mark_block_dirty(hit.block_pos.0, hit.block_pos.1, hit.block_pos.2);
                 self.refresh_inspect_info();
             } else {
                 // Get the block type before breaking
-                let block = self.world.get_block(
-                    hit.block_pos.0,
-                    hit.block_pos.1,
-                    hit.block_pos.2,
-                );
+                let block = self
+                    .world
+                    .get_block(hit.block_pos.0, hit.block_pos.1, hit.block_pos.2);
 
                 // Spawn item entity if block is droppable
                 if block != BlockType::Air && block != BlockType::Water {
@@ -1276,7 +1311,8 @@ impl<'window> State<'window> {
                         hit.block_pos.1 as f32 + 0.5,
                         hit.block_pos.2 as f32 + 0.5,
                     );
-                    self.entities.push(ItemEntity::new(item_pos, ItemType::Block(block)));
+                    self.entities
+                        .push(ItemEntity::new(item_pos, ItemType::Block(block)));
                 }
 
                 self.world.set_block(
@@ -1292,6 +1328,7 @@ impl<'window> State<'window> {
 
     fn place_block(&mut self) {
         if let Some(block_type) = self.inventory.selected_block() {
+            let selected_slot = self.inventory.selected_slot_index();
             let direction = self.crosshair_direction();
             if let Some(hit) = raycast(&self.world, self.camera.position, direction, 5.0) {
                 if block_type.is_electrical() {
@@ -1343,12 +1380,8 @@ impl<'window> State<'window> {
 
                 // Place the block
                 if block_type == BlockType::Water {
-                    self.world.add_fluid(
-                        place_pos.0,
-                        place_pos.1,
-                        place_pos.2,
-                        MAX_FLUID_LEVEL,
-                    );
+                    self.world
+                        .add_fluid(place_pos.0, place_pos.1, place_pos.2, MAX_FLUID_LEVEL);
                 } else {
                     self.world.set_block_with_axis(
                         place_pos.0,
@@ -1360,6 +1393,8 @@ impl<'window> State<'window> {
                     );
                 }
                 self.mark_block_dirty(place_pos.0, place_pos.1, place_pos.2);
+                self.inventory.clear_slot(selected_slot);
+                self.mark_ui_dirty();
                 // Trigger placement animation
                 self.placement_progress = 1.0;
             }
@@ -1380,8 +1415,11 @@ impl<'window> State<'window> {
             Some(axis),
             Some(face),
         );
+        self.inventory
+            .clear_slot(self.inventory.selected_slot_index());
         self.mark_block_dirty(hit.block_pos.0, hit.block_pos.1, hit.block_pos.2);
         self.refresh_inspect_info();
+        self.mark_ui_dirty();
         // Trigger placement animation
         self.placement_progress = 1.0;
     }
@@ -1480,7 +1518,8 @@ impl<'window> State<'window> {
 
     fn crosshair_direction(&self) -> Vector3<f32> {
         // Use true screen center for accurate raycasting
-        self.projection.ray_direction(&self.camera, self.crosshair_screen_uv())
+        self.projection
+            .ray_direction(&self.camera, self.crosshair_screen_uv())
     }
 
     fn set_mouse_grab(&mut self, grab: bool) {
@@ -1915,7 +1954,8 @@ impl<'window> State<'window> {
                                         .first_empty_slot()
                                         .unwrap_or(self.inventory_cursor)
                                         .min(HOTBAR_SIZE - 1);
-                                    self.inventory.set_slot(target_slot, Some(ItemType::Block(block)));
+                                    self.inventory
+                                        .set_slot(target_slot, Some(ItemType::Block(block)));
                                     self.inventory_cursor = target_slot;
                                     self.inventory.select_slot(target_slot);
                                     self.print_selected();
@@ -2027,7 +2067,8 @@ impl<'window> State<'window> {
                                     let target_slot = origin
                                         .unwrap_or(self.inventory_cursor)
                                         .min(HOTBAR_SIZE - 1);
-                                    self.inventory.set_slot(target_slot, Some(ItemType::Block(new_block)));
+                                    self.inventory
+                                        .set_slot(target_slot, Some(ItemType::Block(new_block)));
                                     self.inventory_cursor = target_slot;
                                     self.inventory.select_slot(target_slot);
                                     println!(
@@ -2243,7 +2284,7 @@ impl<'window> State<'window> {
             return;
         }
 
-        let theme = self.hotbar_theme();
+        let hotbar_theme = self.hotbar_theme();
 
         let slot_height = 0.072;
         let slot_width = ui_width(slot_height);
@@ -2259,23 +2300,27 @@ impl<'window> State<'window> {
         let bar_left = (0.5 - total_width * 0.5 - panel_pad_x).max(ui_width(0.04));
         let bar_right = (0.5 + total_width * 0.5 + panel_pad_x).min(1.0 - ui_width(0.04));
 
+        // Shadow + panel
         let shadow_offset = ui_width(0.012);
         ui.add_rect(
             (bar_left + shadow_offset, bar_top + 0.018),
             (bar_right + shadow_offset, bar_bottom + 0.018),
-            [0.0, 0.0, 0.0, 0.35],
+            theme::SHADOW,
         );
-
         ui.add_panel(
             (bar_left, bar_top),
             (bar_right, bar_bottom),
-            theme.panel_border,
-            theme.panel_fill,
-            Some(theme.panel_highlight),
+            hotbar_theme.panel_border,
+            hotbar_theme.panel_fill,
+            Some(hotbar_theme.panel_highlight),
         );
 
-        let title_pos = (bar_left, (bar_top - 0.03).max(0.06));
-        ui.add_text(title_pos, 0.016, [0.86, 0.9, 1.0, 0.95], "QUICK BAR");
+        ui.add_text(
+            (bar_left, (bar_top - 0.03).max(0.06)),
+            0.016,
+            theme::TEXT_HOTBAR_TITLE,
+            "QUICK BAR",
+        );
 
         let slot_start_x = 0.5 - total_width * 0.5;
         let slot_top = bar_top + panel_pad_y;
@@ -2288,34 +2333,26 @@ impl<'window> State<'window> {
             let slot_max = (x + slot_width, slot_bottom);
 
             let mut slot_fill = if index == selected_slot {
-                theme.slot_selected
+                hotbar_theme.slot_selected
             } else {
-                theme.slot_default
+                hotbar_theme.slot_default
             };
 
             if self.inventory_open {
-                if self.inventory_drag_origin == Some(index) && self.inventory_drag_block.is_some()
-                {
-                    slot_fill = [0.56, 0.34, 0.34, 0.92];
+                if self.inventory_drag_origin == Some(index) && self.inventory_drag_block.is_some() {
+                    slot_fill = theme::SLOT_DRAG_SOURCE;
                 } else if self.inventory_cursor == index {
-                    slot_fill = [0.32, 0.42, 0.6, 0.94];
+                    slot_fill = theme::SLOT_SELECTED;
                 }
             }
 
-            ui.add_panel(
-                slot_min,
-                slot_max,
-                [0.08, 0.09, 0.13, 0.96],
-                slot_fill,
-                None,
-            );
+            ui.add_panel(slot_min, slot_max, theme::SLOT_BORDER, slot_fill, None);
 
             if index == selected_slot {
-                let indicator_height = 0.007;
                 ui.add_rect(
-                    (slot_min.0, slot_max.1 - indicator_height),
-                    (slot_max.0, slot_max.1),
-                    [0.38, 0.62, 0.92, 0.9],
+                    (slot_min.0, slot_max.1 - 0.007),
+                    slot_max,
+                    theme::SELECTION_INDICATOR,
                 );
             }
 
@@ -2324,54 +2361,37 @@ impl<'window> State<'window> {
             let icon_min = (slot_min.0 + icon_pad_x, slot_min.1 + icon_pad_y);
             let icon_max = (slot_max.0 - icon_pad_x, slot_max.1 - icon_pad_y);
 
-            match slot {
-                Some(ItemType::Block(block)) => {
-                    let tint = if index == selected_slot {
-                        [1.0, 0.96, 0.86, 1.0]
-                    } else if self.inventory_cursor == index {
-                        [1.0, 0.98, 0.92, 1.0]
-                    } else {
-                        [1.0, 1.0, 1.0, 1.0]
-                    };
-                    ui.add_rect_textured(icon_min, icon_max, block.atlas_coords(BlockFace::Top), tint);
-                }
-                Some(ItemType::Tool(_, _)) => {
-                    // TODO: Tool rendering - for now show a placeholder
-                    let tint = if index == selected_slot {
-                        [0.8, 0.8, 0.2, 1.0]
-                    } else if self.inventory_cursor == index {
-                        [0.9, 0.9, 0.3, 1.0]
-                    } else {
-                        [0.7, 0.7, 0.2, 1.0]
-                    };
-                    ui.add_rect(icon_min, icon_max, tint);
-                }
-                Some(ItemType::Material(_material)) => {
-                    // TODO: Material rendering - for now show a brown placeholder
-                    let tint = if index == selected_slot {
-                        [0.7, 0.5, 0.3, 1.0]
-                    } else if self.inventory_cursor == index {
-                        [0.8, 0.6, 0.4, 1.0]
-                    } else {
-                        [0.6, 0.4, 0.2, 1.0]
-                    };
-                    ui.add_rect(icon_min, icon_max, tint);
-                }
-                None => {
-                    ui.add_rect(icon_min, icon_max, [0.08, 0.09, 0.12, 0.55]);
+            if let Some(item) = slot {
+                let tint = if index == selected_slot {
+                    theme::ICON_TINT_SELECTED
+                } else if self.inventory_cursor == index {
+                    theme::ICON_TINT_HOVER
+                } else {
+                    theme::ICON_TINT_DEFAULT
+                };
+                ui.draw_item_icon(icon_min, icon_max, item, tint);
+            } else {
+                ui.add_rect(icon_min, icon_max, theme::SLOT_EMPTY_ICON);
+            }
+
+            // Durability bar for tools
+            if let Some(ItemType::Tool(tool_type, durability)) = slot {
+                let max_dur = tool_type.max_durability();
+                if max_dur > 0 {
+                    let ratio = *durability as f32 / max_dur as f32;
+                    ui.draw_durability_bar(icon_min.0, icon_max.0, icon_max.1 + 0.002, ratio);
                 }
             }
 
-            let label_pos = (slot_min.0 + ui_width(0.004), slot_max.1 - 0.014);
             ui.add_text(
-                label_pos,
+                (slot_min.0 + ui_width(0.004), slot_max.1 - 0.014),
                 0.011,
-                [0.7, 0.76, 0.92, 1.0],
+                theme::TEXT_HOTBAR_LABEL,
                 &(index + 1).to_string(),
             );
         }
 
-        if let Some(status) = &theme.status {
+        if let Some(status) = &hotbar_theme.status {
             let chip_height = 0.05;
             let chip_width = ui_width(0.21);
             let chip_min = (
@@ -2379,13 +2399,7 @@ impl<'window> State<'window> {
                 (bar_top - chip_height - 0.02).max(0.06),
             );
             let chip_max = (chip_min.0 + chip_width, chip_min.1 + chip_height);
-            ui.add_panel(
-                chip_min,
-                chip_max,
-                [0.08, 0.09, 0.14, 0.9],
-                status.chip_fill,
-                None,
-            );
+            ui.add_panel(chip_min, chip_max, theme::PANEL_FILL, status.chip_fill, None);
             let text_margin = ui_width(0.014);
             let text_width = (chip_width - text_margin * 2.0).max(0.02);
             let mut status_y = ui.add_wrapped_text(
@@ -2401,7 +2415,7 @@ impl<'window> State<'window> {
                     (chip_min.0 + text_margin, status_y),
                     0.011,
                     text_width,
-                    [0.78, 0.82, 0.96, 1.0],
+                    theme::TEXT_BODY,
                     detail,
                 );
             }
@@ -2410,7 +2424,7 @@ impl<'window> State<'window> {
         ui.add_text(
             (bar_left, (bar_bottom + 0.014).min(0.985)),
             0.012,
-            [0.7, 0.78, 0.92, 0.9],
+            theme::TEXT_MUTED,
             "Scroll or press 1-9 to switch items",
         );
     }
@@ -2420,41 +2434,16 @@ impl<'window> State<'window> {
             return;
         }
 
-        ui.add_rect_fullscreen((0.0, 0.0), (1.0, 1.0), [0.01, 0.02, 0.05, 0.68]);
-
         let panel_min = (ui_width(0.22), 0.24);
         let panel_max = (1.0 - ui_width(0.22), 0.78);
-        let shadow_offset = ui_width(0.016);
 
-        ui.add_rect(
-            (panel_min.0 + shadow_offset, panel_min.1 + 0.02),
-            (panel_max.0 + shadow_offset, panel_max.1 + 0.02),
-            [0.0, 0.0, 0.0, 0.4],
-        );
-
-        ui.add_panel(
-            panel_min,
-            panel_max,
-            [0.12, 0.14, 0.2, 0.98],
-            [0.08, 0.09, 0.14, 0.94],
-            Some([0.36, 0.54, 0.88, 0.3]),
+        ui.draw_overlay_panel(
+            panel_min, panel_max,
+            theme::OVERLAY_DIM,
+            theme::PANEL_BORDER, theme::PANEL_FILL, Some(theme::PANEL_HIGHLIGHT),
         );
 
-        let header_min = (panel_min.0 + ui_width(0.03), panel_min.1 + 0.034);
-        let header_max = (panel_max.0 - ui_width(0.03), header_min.1 + 0.084);
-        ui.add_rect(header_min, header_max, [0.18, 0.2, 0.28, 0.96]);
-        ui.add_text(
-            (header_min.0 + ui_width(0.012), header_min.1 + 0.02),
-            0.03,
-            [0.95, 0.98, 1.0, 1.0],
-            "PAUSED",
-        );
-        ui.add_text(
-            (header_min.0 + ui_width(0.012), header_max.1 + 0.016),
-            0.014,
-            [0.78, 0.83, 0.96, 1.0],
-            "Take a breath, then dive back in.",
-        );
+        let header_max = ui.draw_header(panel_min, panel_max, "PAUSED", Some("Take a breath, then dive back in."));
 
         let menu_items = [
             ("RESUME", "Press ESC to return to the game"),
@@ -2466,255 +2455,105 @@ impl<'window> State<'window> {
         for (title, detail) in menu_items.iter() {
             let item_min = (panel_min.0 + ui_width(0.04), item_top - 0.015);
             let item_max = (panel_max.0 - ui_width(0.04), item_top + 0.085);
-            ui.add_panel(
-                item_min,
-                item_max,
-                [0.14, 0.16, 0.23, 0.92],
-                [0.11, 0.13, 0.2, 0.9],
-                Some([0.32, 0.5, 0.84, 0.34]),
-            );
-            ui.add_text(
-                (item_min.0 + ui_width(0.02), item_top + 0.002),
-                0.018,
-                [0.93, 0.96, 1.0, 1.0],
-                title,
-            );
-            ui.add_text(
-                (item_min.0 + ui_width(0.02), item_top + 0.034),
-                0.013,
-                [0.76, 0.81, 0.94, 1.0],
-                detail,
-            );
+            ui.draw_menu_item(item_min, item_max, title, detail);
             item_top += 0.11;
         }
 
         ui.add_text(
             (panel_min.0 + ui_width(0.04), panel_max.1 - 0.06),
             0.012,
-            [0.72, 0.78, 0.92, 1.0],
+            theme::TEXT_MUTED,
             "ESC: resume | S: open settings | Click: return to cursor",
         );
     }
     fn draw_settings_overlay(&self, ui: &mut UiGeometry) {
         self.settings_fov_slider.set(None);
         self.settings_sensitivity_slider.set(None);
-        ui.add_rect_fullscreen((0.0, 0.0), (1.0, 1.0), [0.01, 0.02, 0.05, 0.72]);
 
         let panel_min = (ui_width(0.18), 0.16);
         let panel_max = (1.0 - ui_width(0.18), 0.84);
-        let shadow_offset = ui_width(0.014);
 
-        ui.add_rect(
-            (panel_min.0 + shadow_offset, panel_min.1 + 0.02),
-            (panel_max.0 + shadow_offset, panel_max.1 + 0.02),
-            [0.0, 0.0, 0.0, 0.42],
+        ui.draw_overlay_panel(
+            panel_min, panel_max,
+            theme::OVERLAY_DIM,
+            theme::PANEL_BORDER, theme::PANEL_FILL, Some(theme::PANEL_HIGHLIGHT),
         );
 
-        ui.add_panel(
-            panel_min,
-            panel_max,
-            [0.12, 0.14, 0.2, 0.98],
-            [0.08, 0.09, 0.14, 0.95],
-            Some([0.36, 0.54, 0.88, 0.34]),
-        );
-
-        let header_min = (panel_min.0 + ui_width(0.03), panel_min.1 + 0.032);
-        let header_max = (panel_max.0 - ui_width(0.03), header_min.1 + 0.08);
-        ui.add_rect(header_min, header_max, [0.18, 0.2, 0.28, 0.96]);
-        ui.add_text(
-            (header_min.0 + ui_width(0.012), header_min.1 + 0.018),
-            0.028,
-            [0.95, 0.98, 1.0, 1.0],
+        let header_max = ui.draw_header(
+            panel_min, panel_max,
             "SETTINGS",
-        );
-        ui.add_text(
-            (header_min.0 + ui_width(0.012), header_max.1 + 0.016),
-            0.013,
-            [0.78, 0.82, 0.94, 1.0],
-            "Fine tune how the world feels and responds.",
+            Some("Fine tune how the world feels and responds."),
         );
 
-        let tabs_min = (panel_min.0 + ui_width(0.03), header_max.1 + 0.026);
+        // Tab bar
+        let tabs_y = header_max.1 + 0.026;
         let tab_height = 0.05;
-        let mut tab_cursor_x = tabs_min.0;
+        let mut tab_cursor_x = panel_min.0 + ui_width(0.03);
         for tab in SettingsTab::ALL.iter() {
-            let label = tab.label();
-            let tab_width = ui_width(0.09) + label.len() as f32 * ui_width(0.01);
-            let tab_min = (tab_cursor_x, tabs_min.1);
-            let tab_max = (tab_cursor_x + tab_width, tabs_min.1 + tab_height);
             let active = *tab == self.settings_selected_tab;
-            let fill = if active {
-                [0.32, 0.5, 0.84, 0.92]
-            } else {
-                [0.16, 0.19, 0.26, 0.9]
-            };
-            ui.add_panel(tab_min, tab_max, [0.1, 0.11, 0.17, 0.94], fill, None);
-            ui.add_text(
-                (tab_min.0 + ui_width(0.014), tab_min.1 + 0.016),
-                0.014,
-                if active {
-                    [0.95, 0.98, 1.0, 1.0]
-                } else {
-                    [0.78, 0.82, 0.94, 1.0]
-                },
-                label,
-            );
-            tab_cursor_x += tab_width + ui_width(0.018);
+            tab_cursor_x = ui.draw_tab(tab_cursor_x, tabs_y, tab_height, tab.label(), active);
         }
 
-        let content_min = (
-            panel_min.0 + ui_width(0.04),
-            tabs_min.1 + tab_height + 0.026,
-        );
+        let content_min = (panel_min.0 + ui_width(0.04), tabs_y + tab_height + 0.026);
         let content_max = (panel_max.0 - ui_width(0.04), panel_max.1 - 0.12);
         let slider_width = ui_width(0.32);
-        let slider_height = 0.012;
 
         let mut cursor_y = content_min.1;
         match self.settings_selected_tab {
             SettingsTab::Display => {
-                let mut entries = Vec::new();
-                let fov_ratio = ((self.settings_fov_deg - 60.0) / 40.0).clamp(0.0, 1.0);
-                entries.push((
-                    "FIELD OF VIEW".to_string(),
-                    format!("{:.0} DEG", self.settings_fov_deg),
-                    fov_ratio,
-                    0usize,
-                ));
-                let sens_ratio =
-                    ((self.settings_sensitivity - 0.0005) / (0.02 - 0.0005)).clamp(0.0, 1.0);
-                entries.push((
-                    "LOOK SENSITIVITY".to_string(),
-                    format!("{:.3}", self.settings_sensitivity * 1000.0),
-                    sens_ratio,
-                    1usize,
-                ));
+                let entries = [
+                    ("FIELD OF VIEW", format!("{:.0} DEG", self.settings_fov_deg),
+                     ((self.settings_fov_deg - 60.0) / 40.0).clamp(0.0, 1.0), 0usize),
+                    ("LOOK SENSITIVITY", format!("{:.3}", self.settings_sensitivity * 1000.0),
+                     ((self.settings_sensitivity - 0.0005) / (0.02 - 0.0005)).clamp(0.0, 1.0), 1usize),
+                ];
 
-                for (label, value, ratio, focus_index) in entries {
-                    let focused = self.settings_focus_index == focus_index
+                for (label, value, ratio, focus_index) in &entries {
+                    let focused = self.settings_focus_index == *focus_index
                         && self.settings_selected_tab == SettingsTab::Display;
-                    let label_color = if focused {
-                        [0.95, 0.98, 1.0, 1.0]
-                    } else {
-                        [0.78, 0.82, 0.94, 1.0]
-                    };
-                    ui.add_text((content_min.0, cursor_y), 0.014, label_color, &label);
-                    ui.add_text(
-                        (content_max.0 - ui_width(0.09), cursor_y),
-                        0.014,
-                        [0.86, 0.9, 1.0, 1.0],
-                        &value,
-                    );
-                    cursor_y += 0.024;
-
-                    let track_min = (content_min.0, cursor_y);
-                    let track_max = (content_min.0 + slider_width, cursor_y + slider_height);
-                    ui.add_rect(track_min, track_max, [0.16, 0.18, 0.26, 0.9]);
-                    let fill_max_x = track_min.0 + slider_width * ratio;
-                    ui.add_rect(
-                        track_min,
-                        (fill_max_x, track_max.1),
-                        [0.36, 0.54, 0.88, 0.95],
-                    );
-                    let handle_width = ui_width(0.01);
-                    let handle_min_x = (fill_max_x - handle_width * 0.5)
-                        .clamp(track_min.0, track_max.0 - handle_width);
-                    ui.add_rect(
-                        (handle_min_x, track_min.1 - 0.005),
-                        (handle_min_x + handle_width, track_max.1 + 0.005),
-                        if focused {
-                            [0.95, 0.98, 1.0, 1.0]
-                        } else {
-                            [0.72, 0.78, 0.94, 1.0]
-                        },
+                    let (track_rect, next_y) = ui.draw_slider(
+                        content_min.0, cursor_y, slider_width, content_max.0,
+                        label, value, *ratio, focused,
                     );
                     match focus_index {
-                        0 => self.settings_fov_slider.set(Some((track_min, track_max))),
-                        1 => self
-                            .settings_sensitivity_slider
-                            .set(Some((track_min, track_max))),
+                        0 => self.settings_fov_slider.set(Some(track_rect)),
+                        1 => self.settings_sensitivity_slider.set(Some(track_rect)),
                         _ => {}
                     }
-                    cursor_y += slider_height + 0.04;
+                    cursor_y = next_y;
                 }
             }
             SettingsTab::Audio => {
                 let focused = self.settings_focus_index == 0;
-                ui.add_text(
-                    (content_min.0, cursor_y),
-                    0.014,
-                    if focused {
-                        [0.95, 0.98, 1.0, 1.0]
-                    } else {
-                        [0.78, 0.82, 0.94, 1.0]
-                    },
-                    "MASTER VOLUME",
-                );
-                ui.add_text(
-                    (content_max.0 - ui_width(0.09), cursor_y),
-                    0.014,
-                    [0.86, 0.9, 1.0, 1.0],
-                    &format!("{:.0}%", self.settings_volume * 100.0),
-                );
-                cursor_y += 0.024;
-                let track_min = (content_min.0, cursor_y);
-                let track_max = (content_min.0 + slider_width, cursor_y + slider_height);
                 let ratio = self.settings_volume.clamp(0.0, 1.0);
-                ui.add_rect(track_min, track_max, [0.16, 0.18, 0.26, 0.9]);
-                let fill_max_x = track_min.0 + slider_width * ratio;
-                ui.add_rect(
-                    track_min,
-                    (fill_max_x, track_max.1),
-                    [0.28, 0.62, 0.82, 0.95],
+                let value = format!("{:.0}%", self.settings_volume * 100.0);
+                let (_track_rect, next_y) = ui.draw_slider(
+                    content_min.0, cursor_y, slider_width, content_max.0,
+                    "MASTER VOLUME", &value, ratio, focused,
                 );
-                let handle_width = ui_width(0.01);
-                let handle_min_x = (fill_max_x - handle_width * 0.5)
-                    .clamp(track_min.0, track_max.0 - handle_width);
-                ui.add_rect(
-                    (handle_min_x, track_min.1 - 0.005),
-                    (handle_min_x + handle_width, track_max.1 + 0.005),
-                    if focused {
-                        [0.95, 0.98, 1.0, 1.0]
-                    } else {
-                        [0.72, 0.78, 0.94, 1.0]
-                    },
-                );
-                cursor_y += slider_height + 0.04;
+                cursor_y = next_y;
                 ui.add_wrapped_text(
                     (content_min.0, cursor_y),
                     0.012,
                     (content_max.0 - content_min.0).max(0.05),
-                    [0.74, 0.79, 0.94, 1.0],
+                    theme::TEXT_BODY,
                     "Volume slider is placeholder until the full audio mix is implemented.",
                 );
             }
             SettingsTab::Controls => {
-                ui.add_text(
-                    (content_min.0, cursor_y),
-                    0.014,
-                    [0.9, 0.93, 1.0, 1.0],
-                    "Control remapping is coming soon.",
-                );
+                ui.add_text((content_min.0, cursor_y), 0.014, theme::TEXT_SUBHEADING, "Control remapping is coming soon.");
                 cursor_y += 0.028;
                 ui.add_wrapped_text(
                     (content_min.0, cursor_y),
                     0.012,
                     (content_max.0 - content_min.0).max(0.05),
-                    [0.74, 0.79, 0.94, 1.0],
+                    theme::TEXT_BODY,
                     "Use T on highlighted components to tweak electrical settings.",
                 );
             }
         }
 
-        let instructions_width =
-            (panel_max.0 - panel_min.0 - ui_width(0.08)).max(0.05);
-        ui.add_wrapped_text(
-            (panel_min.0 + ui_width(0.04), panel_max.1 - 0.075),
-            0.012,
-            instructions_width,
-            [0.72, 0.78, 0.92, 1.0],
-            "TAB: cycle categories   Arrow keys: adjust   ESC: close",
-        );
+        ui.draw_instructions(panel_min, panel_max, "TAB: cycle categories   Arrow keys: adjust   ESC: close");
     }
     fn draw_inventory_overlay(&self, ui: &mut UiGeometry) {
         let layout = self.inventory_layout();
@@ -2726,187 +2565,102 @@ impl<'window> State<'window> {
         let (search_min, search_max) = layout.search_rect;
         let (search_clear_min, search_clear_max) = layout.search_clear_rect;
 
-        let point_in_rect = |pt: (f32, f32), rect: Rect| {
-            pt.0 >= (rect.0).0 && pt.0 <= (rect.1).0 && pt.1 >= (rect.0).1 && pt.1 <= (rect.1).1
-        };
-
-        ui.add_rect_fullscreen((0.0, 0.0), (1.0, 1.0), [0.01, 0.02, 0.05, 0.6]);
-
-        let shadow_offset = ui_width(0.014);
-        ui.add_rect(
-            (panel_min.0 + shadow_offset, panel_min.1 + 0.02),
-            (panel_max.0 + shadow_offset, panel_max.1 + 0.02),
-            [0.0, 0.0, 0.0, 0.4],
+        // Overlay background + panel
+        ui.draw_overlay_panel(
+            panel_min, panel_max,
+            theme::OVERLAY_DIM_LIGHT,
+            theme::PANEL_BORDER, theme::PANEL_FILL, Some(theme::PANEL_HIGHLIGHT),
         );
 
-        ui.add_panel(
-            panel_min,
-            panel_max,
-            [0.12, 0.14, 0.2, 0.98],
-            [0.08, 0.09, 0.14, 0.95],
-            Some([0.36, 0.54, 0.88, 0.32]),
-        );
-
-        ui.add_rect(header_min, header_max, [0.18, 0.2, 0.28, 0.96]);
+        // Header
+        ui.add_rect(header_min, header_max, theme::HEADER_BG);
         ui.add_text(
             (header_min.0 + ui_width(0.014), header_min.1 + 0.018),
             0.028,
-            [0.95, 0.98, 1.0, 1.0],
+            theme::TEXT_HEADING,
             "INVENTORY",
         );
         ui.add_text(
             (header_min.0 + ui_width(0.014), header_max.1 + 0.016),
             0.013,
-            [0.78, 0.82, 0.94, 1.0],
+            theme::TEXT_BODY,
             "Arrange your hotbar, filter blocks, and queue favourites.",
         );
 
-        // Hotbar panel
-        ui.add_panel(
-            hotbar_panel_min,
-            hotbar_panel_max,
-            [0.14, 0.16, 0.22, 0.92],
-            [0.11, 0.12, 0.18, 0.92],
-            Some([0.24, 0.38, 0.62, 0.34]),
-        );
-        ui.add_text(
-            (
-                hotbar_panel_min.0 + ui_width(0.02),
-                hotbar_panel_min.1 + 0.02,
-            ),
-            0.016,
-            [0.9, 0.93, 1.0, 1.0],
+        // Hotbar section
+        ui.draw_section(
+            hotbar_panel_min, hotbar_panel_max,
             "HOTBAR",
-        );
-        ui.add_text(
-            (
-                hotbar_panel_min.0 + ui_width(0.02),
-                hotbar_panel_min.1 + 0.048,
-            ),
-            0.012,
-            [0.74, 0.79, 0.94, 1.0],
-            "Drag to reorder, hover to preview, scroll to cycle.",
+            Some("Drag to reorder, hover to preview, scroll to cycle."),
         );
 
         let selected_slot = self.inventory.selected_slot_index();
         for idx in 0..HOTBAR_SIZE {
             if let Some((min, max)) = self.inventory_slot_rect(idx) {
-                let mut slot_fill = [0.18, 0.2, 0.28, 0.82];
+                let mut slot_fill = theme::SLOT_DEFAULT;
                 if Some(idx) == self.inventory_hover_slot {
-                    slot_fill = [0.3, 0.34, 0.46, 0.9];
+                    slot_fill = theme::SLOT_HOVER;
                 }
                 if self.inventory_drag_block.is_some()
                     && self.inventory_drag_origin != Some(idx)
                     && self.inventory_hover_slot == Some(idx)
                 {
-                    slot_fill = [0.56, 0.42, 0.32, 0.92];
-                } else if self.inventory_drag_origin == Some(idx)
-                    && self.inventory_drag_block.is_some()
-                {
-                    slot_fill = [0.56, 0.34, 0.34, 0.9];
+                    slot_fill = theme::SLOT_DRAG_TARGET;
+                } else if self.inventory_drag_origin == Some(idx) && self.inventory_drag_block.is_some() {
+                    slot_fill = theme::SLOT_DRAG_SOURCE;
                 } else if Some(idx) == self.inventory_swap_slot {
-                    slot_fill = [0.9, 0.56, 0.32, 0.88];
+                    slot_fill = theme::SLOT_SWAP;
                 } else if idx == selected_slot {
-                    slot_fill = [0.34, 0.42, 0.6, 0.94];
+                    slot_fill = theme::SLOT_SELECTED;
                 }
                 if idx == self.inventory_cursor {
-                    slot_fill = [0.4, 0.46, 0.65, 0.94];
+                    slot_fill = theme::SLOT_CURSOR;
                 }
 
-                ui.add_panel(
-                    min,
-                    max,
-                    [0.11, 0.12, 0.18, 0.92],
-                    slot_fill,
-                    Some([0.32, 0.5, 0.78, 0.34]),
-                );
+                ui.add_panel(min, max, theme::SECTION_BORDER, slot_fill, Some([0.32, 0.5, 0.78, 0.34]));
 
                 let icon_pad_y = INVENTORY_ICON_PAD;
                 let icon_pad_x = ui_width(INVENTORY_ICON_PAD);
                 let icon_min = (min.0 + icon_pad_x, min.1 + icon_pad_y);
                 let icon_max = (max.0 - icon_pad_x, max.1 - icon_pad_y);
 
-                match self.inventory.hotbar[idx] {
-                    Some(ItemType::Block(block)) => {
-                        ui.add_rect_textured(
-                            icon_min,
-                            icon_max,
-                            block.atlas_coords(BlockFace::Top),
-                            [1.0, 1.0, 1.0, 1.0],
-                        );
-                    }
-                    Some(ItemType::Tool(_, _)) => {
-                        // Tool placeholder
-                        ui.add_rect(icon_min, icon_max, [0.7, 0.7, 0.2, 1.0]);
-                    }
-                    Some(ItemType::Material(_)) => {
-                        // Material placeholder
-                        ui.add_rect(icon_min, icon_max, [0.6, 0.4, 0.2, 1.0]);
-                    }
-                    None => {
-                        ui.add_rect(icon_min, icon_max, [0.08, 0.09, 0.12, 0.5]);
-                    }
+                if let Some(ref item) = self.inventory.hotbar[idx] {
+                    ui.draw_item_icon(icon_min, icon_max, item, theme::ICON_TINT_DEFAULT);
+                } else {
+                    ui.add_rect(icon_min, icon_max, theme::SLOT_EMPTY_ICON);
                 }
 
                 ui.add_text(
                     (min.0 + ui_width(0.012), max.1 - 0.02),
                     0.012,
-                    [0.72, 0.76, 0.95, 1.0],
+                    theme::TEXT_SLOT_LABEL,
                     &format!("{}", idx + 1),
                 );
             }
         }
 
-        // Palette
-        ui.add_panel(
-            palette_panel_min,
-            palette_panel_max,
-            [0.14, 0.16, 0.22, 0.92],
-            [0.11, 0.12, 0.18, 0.92],
-            Some([0.24, 0.38, 0.62, 0.34]),
-        );
-
-        ui.add_text(
-            (
-                palette_panel_min.0 + ui_width(0.02),
-                palette_panel_min.1 + 0.018,
-            ),
-            0.016,
-            [0.9, 0.93, 1.0, 1.0],
+        // Palette section
+        ui.draw_section(
+            palette_panel_min, palette_panel_max,
             "BLOCK PALETTE",
-        );
-        ui.add_text(
-            (
-                palette_panel_min.0 + ui_width(0.02),
-                palette_panel_min.1 + 0.046,
-            ),
-            0.012,
-            [0.74, 0.79, 0.94, 1.0],
-            "Click or drag to assign, shift-click to quick slot.",
+            Some("Click or drag to assign, shift-click to quick slot."),
         );
 
         // Search field
-        let search_hover = self
-            .inventory_cursor_pos
+        let search_hover = self.inventory_cursor_pos
             .map(|pt| point_in_rect(pt, layout.search_rect))
             .unwrap_or(false);
-        let search_clear_hover = self
-            .inventory_cursor_pos
+        let search_clear_hover = self.inventory_cursor_pos
             .map(|pt| point_in_rect(pt, layout.search_clear_rect))
             .unwrap_or(false);
-        let mut search_fill = [0.17, 0.19, 0.25, 0.96];
-        if self.inventory_search_active {
-            search_fill = [0.26, 0.3, 0.42, 0.96];
+        let search_fill = if self.inventory_search_active {
+            theme::SEARCH_ACTIVE
         } else if search_hover {
-            search_fill = [0.22, 0.24, 0.34, 0.94];
-        }
-        ui.add_panel(
-            search_min,
-            search_max,
-            [0.12, 0.13, 0.19, 0.96],
-            search_fill,
-            None,
-        );
+            theme::SEARCH_HOVER
+        } else {
+            theme::SEARCH_DEFAULT
+        };
+        ui.add_panel(search_min, search_max, theme::SEARCH_BORDER, search_fill, None);
 
         let query = if self.inventory_search_query.is_empty() {
             "Search blocks...".to_string()
@@ -2914,15 +2668,12 @@ impl<'window> State<'window> {
             self.inventory_search_query.to_ascii_uppercase()
         };
         let search_text_color = if self.inventory_search_query.is_empty() {
-            [0.65, 0.7, 0.82, 1.0]
+            theme::TEXT_DIM
         } else {
-            [0.9, 0.94, 1.0, 1.0]
+            theme::TEXT_SUBHEADING
         };
         ui.add_text(
-            (
-                search_min.0 + ui_width(SEARCH_FIELD_PADDING),
-                search_min.1 + 0.012,
-            ),
+            (search_min.0 + ui_width(SEARCH_FIELD_PADDING), search_min.1 + 0.012),
             0.015,
             search_text_color,
             &query,
@@ -2935,52 +2686,43 @@ impl<'window> State<'window> {
         } else {
             [0.82, 0.86, 0.98, 0.85]
         };
-        ui.add_panel(
-            search_clear_min,
-            search_clear_max,
-            [0.18, 0.2, 0.28, 0.0],
-            clear_color,
-            None,
-        );
+        ui.add_panel(search_clear_min, search_clear_max, [0.18, 0.2, 0.28, 0.0], clear_color, None);
         ui.add_text(
-            (
-                (search_clear_min.0 + search_clear_max.0) * 0.5 - ui_width(0.005),
-                search_clear_min.1 + 0.006,
-            ),
+            ((search_clear_min.0 + search_clear_max.0) * 0.5 - ui_width(0.005), search_clear_min.1 + 0.006),
             0.018,
             [0.18, 0.2, 0.28, 1.0],
             "×",
         );
 
+        // Filter chips
         for (idx, rect) in layout.chip_rects.iter().enumerate() {
             let (min, max) = *rect;
-            let mut fill = [0.18, 0.2, 0.28, 0.8];
-            if idx == self.inventory_active_category {
-                fill = [0.36, 0.46, 0.68, 0.92];
+            let fill = if idx == self.inventory_active_category {
+                theme::CHIP_ACTIVE
             } else if Some(idx) == self.inventory_filter_chip_hover {
-                fill = [0.28, 0.32, 0.46, 0.88];
-            }
-            ui.add_panel(min, max, [0.12, 0.13, 0.19, 0.0], fill, None);
+                theme::CHIP_HOVER
+            } else {
+                theme::CHIP_DEFAULT
+            };
+            ui.add_panel(min, max, theme::CHIP_BORDER, fill, None);
             ui.add_text(
                 (min.0 + ui_width(0.012), min.1 + 0.008),
                 0.013,
-                [0.92, 0.95, 1.0, 1.0],
+                theme::TEXT_HEADING,
                 PALETTE_CATEGORIES[idx].name,
             );
         }
 
+        // Palette blocks grid
         let palette_blocks = &self.inventory_palette_filtered;
         let palette_view_top = layout.palette_content_origin.1;
         let palette_view_bottom = palette_panel_max.1 - FILTER_AREA_PADDING_Y;
 
         if palette_blocks.is_empty() {
             ui.add_text(
-                (
-                    palette_panel_min.0 + ui_width(0.02),
-                    palette_view_top + 0.03,
-                ),
+                (palette_panel_min.0 + ui_width(0.02), palette_view_top + 0.03),
                 0.014,
-                [0.76, 0.8, 0.94, 1.0],
+                theme::TEXT_BODY,
                 "No blocks match your filters.",
             );
         }
@@ -2991,45 +2733,30 @@ impl<'window> State<'window> {
                     continue;
                 }
 
-                let mut color = [0.18, 0.2, 0.28, 0.82];
+                let mut color = theme::SLOT_DEFAULT;
                 if Some(index) == self.inventory_palette_hover {
-                    color = [0.32, 0.35, 0.46, 0.9];
+                    color = theme::SLOT_HOVER;
                 }
-                if self.inventory_drag_block.is_some()
-                    && self.inventory_palette_hover == Some(index)
-                {
-                    color = [0.58, 0.4, 0.34, 0.92];
+                if self.inventory_drag_block.is_some() && self.inventory_palette_hover == Some(index) {
+                    color = theme::SLOT_DRAG_TARGET;
                 }
                 if self.inventory.hotbar[self.inventory_cursor] == Some(ItemType::Block(*block)) {
-                    color = [0.36, 0.44, 0.62, 0.9];
+                    color = theme::SLOT_SELECTED;
                 }
-                ui.add_panel(
-                    min,
-                    max,
-                    [0.12, 0.13, 0.19, 0.92],
-                    color,
-                    Some([0.3, 0.45, 0.72, 0.32]),
-                );
+                ui.add_panel(min, max, theme::SEARCH_BORDER, color, Some([0.3, 0.45, 0.72, 0.32]));
 
                 let icon_pad = PALETTE_ICON_PAD;
                 let icon_min = (min.0 + ui_width(icon_pad), min.1 + icon_pad);
                 let icon_max = (max.0 - ui_width(icon_pad), max.1 - icon_pad);
-                ui.add_rect_textured(
-                    icon_min,
-                    icon_max,
-                    block.atlas_coords(BlockFace::Top),
-                    [1.0, 1.0, 1.0, 1.0],
-                );
+                let block_item = ItemType::Block(*block);
+                ui.draw_item_icon(icon_min, icon_max, &block_item, theme::ICON_TINT_DEFAULT);
             }
         }
 
         // Instructions footer
         ui.add_panel(
-            instructions_panel_min,
-            instructions_panel_max,
-            [0.14, 0.16, 0.22, 0.92],
-            [0.11, 0.12, 0.18, 0.92],
-            Some([0.24, 0.38, 0.62, 0.32]),
+            instructions_panel_min, instructions_panel_max,
+            theme::SECTION_BORDER, theme::SECTION_FILL, Some(theme::SECTION_HIGHLIGHT),
         );
         let instructions_pad = ui_width(0.018);
         let instructions_width =
@@ -3039,7 +2766,7 @@ impl<'window> State<'window> {
             (instructions_panel_min.0 + instructions_pad, instructions_y),
             0.012,
             instructions_width,
-            [0.9, 0.93, 1.0, 1.0],
+            theme::TEXT_SUBHEADING,
             "Left click: drag/place   Right click: clear slot   Ctrl+Click: quick assign",
         );
         instructions_y += 0.004;
@@ -3047,12 +2774,12 @@ impl<'window> State<'window> {
             (instructions_panel_min.0 + instructions_pad, instructions_y),
             0.012,
             instructions_width,
-            [0.75, 0.8, 0.94, 1.0],
+            theme::TEXT_BODY,
             "Scroll over the palette to browse, type to search, and press Enter/Esc to exit search.",
         );
 
-        if let (Some(item), Some(cursor)) = (self.inventory_drag_block, self.inventory_cursor_pos)
-        {
+        // Drag preview
+        if let (Some(item), Some(cursor)) = (self.inventory_drag_block, self.inventory_cursor_pos) {
             let half_y = DRAG_ICON_SIZE * 0.5;
             let half_x = ui_width(half_y);
             let icon_width = ui_width(DRAG_ICON_SIZE);
@@ -3060,56 +2787,38 @@ impl<'window> State<'window> {
             let min_y = (cursor.1 - half_y).clamp(0.0, 1.0 - DRAG_ICON_SIZE);
             let max_x = (min_x + icon_width).min(0.995);
             let max_y = (min_y + DRAG_ICON_SIZE).min(0.995);
-            match item {
-                ItemType::Block(block) => {
-                    ui.add_rect_textured(
-                        (min_x, min_y),
-                        (max_x, max_y),
-                        block.atlas_coords(BlockFace::Top),
-                        [1.0, 1.0, 1.0, 0.92],
-                    );
-                }
-                ItemType::Tool(_, _) => {
-                    ui.add_rect((min_x, min_y), (max_x, max_y), [0.7, 0.7, 0.2, 0.92]);
-                }
-                ItemType::Material(_) => {
-                    ui.add_rect((min_x, min_y), (max_x, max_y), [0.6, 0.4, 0.2, 0.92]);
-                }
-            }
+            ui.draw_item_icon(
+                (min_x, min_y), (max_x, max_y),
+                &item, theme::with_alpha(theme::ICON_TINT_DEFAULT, 0.92),
+            );
             ui.add_rect((min_x, min_y), (max_x, max_y), [0.95, 0.98, 1.0, 0.32]);
         }
     }
 
     fn draw_crafting_overlay(&self, ui: &mut UiGeometry) {
-        // Darken background
-        ui.add_rect_fullscreen((0.0, 0.0), (1.0, 1.0), [0.0, 0.0, 0.0, 0.72]);
-
-        // Crafting panel
         let panel_width = ui_width(0.6);
         let panel_height = 0.7;
         let panel_x = 0.5 - panel_width * 0.5;
         let panel_y = 0.5 - panel_height * 0.5;
+        let panel_min = (panel_x, panel_y);
+        let panel_max = (panel_x + panel_width, panel_y + panel_height);
 
-        ui.add_panel(
-            (panel_x, panel_y),
-            (panel_x + panel_width, panel_y + panel_height),
-            [0.12, 0.14, 0.22, 0.96],
-            [0.18, 0.20, 0.28, 0.94],
-            Some([0.24, 0.28, 0.38, 0.4]),
+        ui.draw_overlay_panel(
+            panel_min, panel_max,
+            theme::OVERLAY_DIM_DARK,
+            theme::PANEL_BORDER, theme::SECTION_FILL, Some([0.24, 0.28, 0.38, 0.4]),
         );
 
-        // Title
         ui.add_text(
             (panel_x + ui_width(0.03), panel_y + 0.03),
             0.024,
-            [0.88, 0.92, 1.0, 1.0],
+            theme::TEXT_HEADING,
             "CRAFTING TABLE",
         );
-
         ui.add_text(
             (panel_x + ui_width(0.03), panel_y + 0.06),
             0.014,
-            [0.7, 0.75, 0.88, 1.0],
+            theme::TEXT_MUTED,
             "Press C to close. Click items in your hotbar to place in grid.",
         );
 
@@ -3127,105 +2836,56 @@ impl<'window> State<'window> {
                 let min = (x, y);
                 let max = (x + ui_width(slot_size), y + slot_size);
 
-                // Slot background
-                ui.add_panel(
-                    min,
-                    max,
-                    [0.08, 0.09, 0.13, 0.96],
-                    [0.14, 0.16, 0.22, 0.92],
-                    None,
-                );
+                ui.add_panel(min, max, theme::SLOT_BORDER, theme::SECTION_BORDER, None);
 
-                // Draw item in slot
                 if let Some(item) = self.crafting_grid[idx] {
                     let icon_pad = 0.008;
                     let icon_min = (min.0 + ui_width(icon_pad), min.1 + icon_pad);
                     let icon_max = (max.0 - ui_width(icon_pad), max.1 - icon_pad);
-
-                    match item {
-                        ItemType::Block(block) => {
-                            ui.add_rect_textured(
-                                icon_min,
-                                icon_max,
-                                block.atlas_coords(BlockFace::Top),
-                                [1.0, 1.0, 1.0, 1.0],
-                            );
-                        }
-                        ItemType::Tool(_, _) => {
-                            ui.add_rect(icon_min, icon_max, [0.7, 0.7, 0.2, 1.0]);
-                        }
-                        ItemType::Material(_) => {
-                            ui.add_rect(icon_min, icon_max, [0.6, 0.4, 0.2, 1.0]);
-                        }
-                    }
+                    ui.draw_item_icon(icon_min, icon_max, &item, theme::ICON_TINT_DEFAULT);
                 }
             }
         }
 
-        // Output slot
+        // Arrow + output slot
         let output_x = grid_start_x + ui_width(3.5 * (slot_size + slot_gap));
         let output_y = grid_start_y + (slot_size + slot_gap);
         let output_min = (output_x, output_y);
         let output_max = (output_x + ui_width(slot_size), output_y + slot_size);
 
-        // Arrow
         let arrow_x = grid_start_x + ui_width(3.0 * (slot_size + slot_gap));
         let arrow_y = grid_start_y + (slot_size + slot_gap) + slot_size * 0.35;
-        ui.add_text(
-            (arrow_x, arrow_y),
-            0.024,
-            [0.65, 0.7, 0.85, 1.0],
-            "->",
-        );
+        ui.add_text((arrow_x, arrow_y), 0.024, theme::TEXT_DIM, "->");
 
-        // Output slot background
         ui.add_panel(
-            output_min,
-            output_max,
+            output_min, output_max,
             [0.28, 0.32, 0.42, 0.96],
             [0.22, 0.26, 0.36, 0.92],
             Some([0.32, 0.38, 0.52, 0.5]),
         );
 
-        // Check for recipe match and draw output
-        if let Some((output_item, output_count)) = self.crafting_system.match_recipe(&self.crafting_grid) {
+        if let Some((output_item, output_count)) =
+            self.crafting_system.match_recipe(&self.crafting_grid)
+        {
             let icon_pad = 0.008;
             let icon_min = (output_min.0 + ui_width(icon_pad), output_min.1 + icon_pad);
             let icon_max = (output_max.0 - ui_width(icon_pad), output_max.1 - icon_pad);
+            ui.draw_item_icon(icon_min, icon_max, &output_item, theme::ICON_TINT_DEFAULT);
 
-            match output_item {
-                ItemType::Block(block) => {
-                    ui.add_rect_textured(
-                        icon_min,
-                        icon_max,
-                        block.atlas_coords(BlockFace::Top),
-                        [1.0, 1.0, 1.0, 1.0],
-                    );
-                }
-                ItemType::Tool(_, _) => {
-                    ui.add_rect(icon_min, icon_max, [0.7, 0.7, 0.2, 1.0]);
-                }
-                ItemType::Material(_) => {
-                    ui.add_rect(icon_min, icon_max, [0.6, 0.4, 0.2, 1.0]);
-                }
-            }
-
-            // Show count if > 1
             if output_count > 1 {
                 ui.add_text(
                     (output_max.0 - ui_width(0.02), output_max.1 - 0.02),
                     0.014,
-                    [1.0, 1.0, 1.0, 1.0],
+                    theme::TEXT_HEADING,
                     &format!("{}", output_count),
                 );
             }
         }
 
-        // Recipe count info
         ui.add_text(
             (panel_x + ui_width(0.03), panel_y + panel_height - 0.05),
             0.012,
-            [0.6, 0.65, 0.8, 0.9],
+            theme::TEXT_DIM,
             &format!("{} recipes available", self.crafting_system.recipe_count()),
         );
     }
@@ -3234,45 +2894,7 @@ impl<'window> State<'window> {
         let mut ui = UiGeometry::new(self.ui_scaler);
 
         if self.mouse_grabbed && !self.is_in_menu() {
-            let center = self.crosshair_ui_center();
-            let thickness = 0.0045;
-            let half_thickness = thickness * 0.5;
-            let half_thickness_x = ui_width(half_thickness);
-            let gap = 0.014;
-            let gap_x = ui_width(gap);
-            let arm = 0.03;
-            let arm_x = ui_width(arm);
-            let crosshair_color = [1.0, 1.0, 1.0, 0.78];
-
-            ui.add_rect(
-                (center.0 - half_thickness_x, center.1 - gap - arm),
-                (center.0 + half_thickness_x, center.1 - gap),
-                crosshair_color,
-            );
-            ui.add_rect(
-                (center.0 - half_thickness_x, center.1 + gap),
-                (center.0 + half_thickness_x, center.1 + gap + arm),
-                crosshair_color,
-            );
-            ui.add_rect(
-                (center.0 - gap_x - arm_x, center.1 - half_thickness),
-                (center.0 - gap_x, center.1 + half_thickness),
-                crosshair_color,
-            );
-            ui.add_rect(
-                (center.0 + gap_x, center.1 - half_thickness),
-                (center.0 + gap_x + arm_x, center.1 + half_thickness),
-                crosshair_color,
-            );
-
-            let dot = 0.006;
-            let dot_half = dot * 0.5;
-            let dot_half_x = ui_width(dot_half);
-            ui.add_rect(
-                (center.0 - dot_half_x, center.1 - dot_half),
-                (center.0 + dot_half_x, center.1 + dot_half),
-                [1.0, 1.0, 1.0, 0.9],
-            );
+            ui.draw_crosshair(self.crosshair_ui_center());
         }
 
         if let Some(editor) = &self.config_editor {
@@ -3307,17 +2929,11 @@ impl<'window> State<'window> {
         let height = 0.09;
         let min = (0.5 - width * 0.5, 0.04);
         let max = (min.0 + width, min.1 + height);
-        ui.add_panel(
-            min,
-            max,
-            [0.12, 0.14, 0.2, 0.9],
-            [0.08, 0.09, 0.14, 0.94],
-            Some([0.34, 0.52, 0.86, 0.32]),
-        );
+        ui.add_panel(min, max, theme::PANEL_BORDER, theme::PANEL_FILL, Some(theme::PANEL_HIGHLIGHT));
         ui.add_text(
             (min.0 + ui_width(0.02), min.1 + 0.02),
             0.018,
-            [0.92, 0.95, 1.0, 1.0],
+            theme::TEXT_HEADING,
             &info.label.to_ascii_uppercase(),
         );
 
@@ -3389,17 +3005,11 @@ impl<'window> State<'window> {
         let height = 0.2;
         let min = (0.5 - width * 0.5, 0.22);
         let max = (0.5 + width * 0.5, 0.22 + height);
-        ui.add_panel(
-            min,
-            max,
-            [0.1, 0.12, 0.18, 0.9],
-            [0.06, 0.07, 0.1, 0.95],
-            Some([0.28, 0.42, 0.85, 0.25]),
-        );
+        ui.add_panel(min, max, theme::CONFIG_BORDER, theme::CONFIG_FILL, Some(theme::CONFIG_HIGHLIGHT));
         ui.add_text(
             (min.0 + 0.02, min.1 + 0.024),
             0.02,
-            [0.95, 0.97, 1.0, 1.0],
+            theme::TEXT_HEADING,
             &format!("CONFIGURE {}", editor.label.to_ascii_uppercase()),
         );
 
@@ -3785,19 +3395,23 @@ impl<'window> State<'window> {
                 }
 
                 // Get block hardness to determine breaking speed
-                let block = self.world.get_block(target_pos.0, target_pos.1, target_pos.2);
+                let block = self
+                    .world
+                    .get_block(target_pos.0, target_pos.1, target_pos.2);
                 let hardness = block.hardness().max(0.1); // Minimum 0.1 to avoid division by zero
 
                 // Get tool effectiveness multiplier
                 let selected_item = self.inventory.selected_item();
-                let tool_multiplier = selected_item.map(|item| {
-                    if item.is_effective_for(block) {
-                        item.mining_speed_multiplier()
-                    } else {
-                        // Not effective, but still gets some speed bonus
-                        item.mining_speed_multiplier() * 0.5
-                    }
-                }).unwrap_or(1.0); // Hand mining = 1x speed
+                let tool_multiplier = selected_item
+                    .map(|item| {
+                        if item.is_effective_for(block) {
+                            item.mining_speed_multiplier()
+                        } else {
+                            // Not effective, but still gets some speed bonus
+                            item.mining_speed_multiplier() * 0.5
+                        }
+                    })
+                    .unwrap_or(1.0); // Hand mining = 1x speed
 
                 // Breaking speed: softer blocks break faster, better tools mine faster
                 // Base breaking time: 1 second for hardness=1.0 with hand
@@ -3837,7 +3451,8 @@ impl<'window> State<'window> {
         }
 
         // Update item entities (physics and lifetime)
-        self.entities.retain_mut(|entity| entity.update(tick_dt, &self.world));
+        self.entities
+            .retain_mut(|entity| entity.update(tick_dt, &self.world));
 
         // Item pickup logic (when not in menu)
         if !in_menu {
@@ -4024,20 +3639,16 @@ impl<'window> State<'window> {
         };
         self.renderer
             .update_power_overlays(&power_instances, self.animation_time);
-        self.renderer.update_highlight(highlight_bounds, self.breaking_progress);
+        self.renderer
+            .update_highlight(highlight_bounds, self.breaking_progress);
         self.update_inspect_state(new_highlight, new_info);
 
         // Update item entities
         self.renderer.update_entities(&self.entities);
 
         if in_menu {
-            self.renderer.update_hand(
-                None,
-                &self.camera,
-                self.animation_time,
-                0.0,
-                0.0,
-            );
+            self.renderer
+                .update_hand(None, &self.camera, self.animation_time, 0.0, 0.0);
         } else {
             self.renderer.update_hand(
                 self.inventory.selected_block(),
@@ -4117,486 +3728,7 @@ fn find_surface_level(world: &World, x: i32, z: i32) -> Option<f32> {
     None
 }
 
-#[derive(Clone, Copy, Debug)]
-struct UiScaler {
-    safe_width: f32,
-    safe_height: f32,
-    offset_x: f32,
-    offset_y: f32,
-}
-
-impl UiScaler {
-    const REFERENCE_ASPECT: f32 = UI_REFERENCE_ASPECT;
-
-    fn new(aspect: f32) -> Self {
-        let aspect = if aspect.is_normal() && aspect > 0.0 {
-            aspect
-        } else {
-            Self::REFERENCE_ASPECT
-        };
-
-        let (safe_width, safe_height) = if aspect >= Self::REFERENCE_ASPECT {
-            (Self::REFERENCE_ASPECT / aspect, 1.0)
-        } else {
-            (1.0, aspect / Self::REFERENCE_ASPECT)
-        };
-
-        let offset_x = (1.0 - safe_width) * 0.5;
-        let offset_y = (1.0 - safe_height) * 0.5;
-
-        Self {
-            safe_width,
-            safe_height,
-            offset_x,
-            offset_y,
-        }
-    }
-
-    fn project(&self, point: (f32, f32)) -> (f32, f32) {
-        (
-            point.0 * self.safe_width + self.offset_x,
-            point.1 * self.safe_height + self.offset_y,
-        )
-    }
-
-    fn project_rect(&self, min: (f32, f32), max: (f32, f32)) -> Option<((f32, f32), (f32, f32))> {
-        let min_x = min.0.min(max.0);
-        let min_y = min.1.min(max.1);
-        let max_x = max.0.max(min.0);
-        let max_y = max.1.max(min.1);
-
-        let mapped_min = self.project((min_x, min_y));
-        let mapped_max = self.project((max_x, max_y));
-
-        let clamped_min = (mapped_min.0.clamp(0.0, 1.0), mapped_min.1.clamp(0.0, 1.0));
-        let clamped_max = (mapped_max.0.clamp(0.0, 1.0), mapped_max.1.clamp(0.0, 1.0));
-
-        if clamped_max.0 <= clamped_min.0 || clamped_max.1 <= clamped_min.1 {
-            return None;
-        }
-
-        Some((clamped_min, clamped_max))
-    }
-
-    fn unproject(&self, point: (f32, f32)) -> (f32, f32) {
-        let x = if self.safe_width > f32::EPSILON {
-            ((point.0 - self.offset_x) / self.safe_width).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let y = if self.safe_height > f32::EPSILON {
-            ((point.1 - self.offset_y) / self.safe_height).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        (x, y)
-    }
-}
-
-const FONT_WIDTH: usize = 5;
-const FONT_HEIGHT: usize = 7;
-
-fn glyph_for_char(ch: char) -> Option<[u8; FONT_HEIGHT]> {
-    match ch {
-        'A' => Some([
-            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
-        ]),
-        'B' => Some([
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
-        ]),
-        'C' => Some([
-            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
-        ]),
-        'D' => Some([
-            0b11110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11110,
-        ]),
-        'E' => Some([
-            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
-        ]),
-        'F' => Some([
-            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
-        ]),
-        'G' => Some([
-            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
-        ]),
-        'H' => Some([
-            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
-        ]),
-        'I' => Some([
-            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-        ]),
-        'J' => Some([
-            0b00001, 0b00001, 0b00001, 0b00001, 0b10001, 0b10001, 0b01110,
-        ]),
-        'K' => Some([
-            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
-        ]),
-        'L' => Some([
-            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
-        ]),
-        'M' => Some([
-            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
-        ]),
-        'N' => Some([
-            0b10001, 0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001,
-        ]),
-        'O' => Some([
-            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
-        ]),
-        'P' => Some([
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
-        ]),
-        'Q' => Some([
-            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
-        ]),
-        'R' => Some([
-            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
-        ]),
-        'S' => Some([
-            0b01110, 0b10001, 0b10000, 0b01110, 0b00001, 0b10001, 0b01110,
-        ]),
-        'T' => Some([
-            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
-        ]),
-        'U' => Some([
-            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
-        ]),
-        'V' => Some([
-            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
-        ]),
-        'W' => Some([
-            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b10101, 0b01010,
-        ]),
-        'X' => Some([
-            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
-        ]),
-        'Y' => Some([
-            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
-        ]),
-        'Z' => Some([
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
-        ]),
-        '0' => Some([
-            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
-        ]),
-        '1' => Some([
-            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
-        ]),
-        '2' => Some([
-            0b01110, 0b10001, 0b00001, 0b00010, 0b00100, 0b01000, 0b11111,
-        ]),
-        '3' => Some([
-            0b01110, 0b10001, 0b00001, 0b00110, 0b00001, 0b10001, 0b01110,
-        ]),
-        '4' => Some([
-            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
-        ]),
-        '5' => Some([
-            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
-        ]),
-        '6' => Some([
-            0b00110, 0b01000, 0b10000, 0b11110, 0b10001, 0b10001, 0b01110,
-        ]),
-        '7' => Some([
-            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
-        ]),
-        '8' => Some([
-            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
-        ]),
-        '9' => Some([
-            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
-        ]),
-        '-' => Some([
-            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
-        ]),
-        '.' => Some([
-            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100,
-        ]),
-        ':' => Some([
-            0b00000, 0b00100, 0b00000, 0b00000, 0b00000, 0b00100, 0b00000,
-        ]),
-        '/' => Some([
-            0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b00000, 0b00000,
-        ]),
-        '(' => Some([
-            0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010,
-        ]),
-        ')' => Some([
-            0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000,
-        ]),
-        '%' => Some([
-            0b11001, 0b11010, 0b00100, 0b01000, 0b10110, 0b00110, 0b00000,
-        ]),
-        '!' => Some([
-            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
-        ]),
-        ',' => Some([
-            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b01000,
-        ]),
-        '\'' => Some([
-            0b00100, 0b00100, 0b01000, 0b00000, 0b00000, 0b00000, 0b00000,
-        ]),
-        '"' => Some([
-            0b01010, 0b01010, 0b00100, 0b00000, 0b00000, 0b00000, 0b00000,
-        ]),
-        '?' => Some([
-            0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100,
-        ]),
-        '|' => Some([
-            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
-        ]),
-        _ => None,
-    }
-}
-struct UiGeometry {
-    scaler: UiScaler,
-    vertices: Vec<UiVertex>,
-    indices: Vec<u16>,
-}
-
-impl UiGeometry {
-    fn new(scaler: UiScaler) -> Self {
-        Self {
-            scaler,
-            vertices: Vec::new(),
-            indices: Vec::new(),
-        }
-    }
-
-    fn add_rect(&mut self, min: (f32, f32), max: (f32, f32), color: [f32; 4]) {
-        self.add_rect_internal(min, max, color, None, true);
-    }
-
-    fn add_rect_fullscreen(&mut self, min: (f32, f32), max: (f32, f32), color: [f32; 4]) {
-        self.add_rect_internal(min, max, color, None, false);
-    }
-
-    fn add_rect_textured(
-        &mut self,
-        min: (f32, f32),
-        max: (f32, f32),
-        tile: (u32, u32),
-        tint: [f32; 4],
-    ) {
-        let uv = atlas_uv_bounds(tile.0, tile.1);
-        self.add_rect_internal(min, max, tint, Some(uv), true);
-    }
-
-    fn add_panel(
-        &mut self,
-        min: (f32, f32),
-        max: (f32, f32),
-        border_color: [f32; 4],
-        fill_color: [f32; 4],
-        highlight_color: Option<[f32; 4]>,
-    ) {
-        self.add_rect(min, max, border_color);
-        let inset = 0.004;
-        let inner_min = (min.0 + inset, min.1 + inset);
-        let inner_max = (max.0 - inset, max.1 - inset);
-        if inner_max.0 <= inner_min.0 || inner_max.1 <= inner_min.1 {
-            return;
-        }
-        self.add_rect(inner_min, inner_max, fill_color);
-
-        if let Some(color) = highlight_color {
-            let highlight_height = ((max.1 - min.1) * 0.18).clamp(0.004, max.1 - min.1);
-            let top_max = (
-                inner_max.0,
-                (inner_min.1 + highlight_height).min(inner_max.1),
-            );
-            self.add_rect(inner_min, top_max, color);
-        }
-    }
-
-    fn add_text(&mut self, origin: (f32, f32), height: f32, color: [f32; 4], text: &str) {
-        if height <= 0.0 {
-            return;
-        }
-        let scale = height / FONT_HEIGHT as f32;
-        let char_width = FONT_WIDTH as f32 * scale;
-        let spacing = scale * 0.4;
-        let line_height = height + scale * 1.6;
-
-        let mut cursor_x = origin.0;
-        let mut cursor_y = origin.1;
-
-        for ch in text.chars() {
-            if ch == '\n' {
-                cursor_x = origin.0;
-                cursor_y += line_height;
-                continue;
-            }
-            if ch == ' ' {
-                cursor_x += char_width + spacing;
-                continue;
-            }
-            let upper = ch.to_ascii_uppercase();
-            if let Some(pattern) = glyph_for_char(upper) {
-                for (row, bits) in pattern.iter().enumerate() {
-                    for col in 0..FONT_WIDTH {
-                        if (bits >> (FONT_WIDTH - 1 - col)) & 1 == 1 {
-                            let min =
-                                (cursor_x + col as f32 * scale, cursor_y + row as f32 * scale);
-                            let max = (min.0 + scale, min.1 + scale);
-                            self.add_rect(min, max, color);
-                        }
-                    }
-                }
-                cursor_x += char_width + spacing;
-            } else {
-                cursor_x += char_width + spacing;
-            }
-            if cursor_x > 1.2 {
-                cursor_x = origin.0;
-                cursor_y += line_height;
-            }
-        }
-    }
-
-    fn add_wrapped_text(
-        &mut self,
-        origin: (f32, f32),
-        height: f32,
-        max_width: f32,
-        color: [f32; 4],
-        text: &str,
-    ) -> f32 {
-        if height <= 0.0 || max_width <= 0.0 {
-            return origin.1;
-        }
-        let content = text.trim();
-        if content.is_empty() {
-            return origin.1;
-        }
-
-        let scale = height / FONT_HEIGHT as f32;
-        let char_width = FONT_WIDTH as f32 * scale;
-        let spacing = scale * 0.4;
-        let char_step = char_width + spacing;
-        let line_height = height + scale * 1.6;
-
-        let mut lines: Vec<String> = Vec::new();
-        let mut current_line = String::new();
-        let mut current_width = 0.0;
-
-        let flush_line = |lines: &mut Vec<String>, line: &mut String, width: &mut f32| {
-            if !line.is_empty() {
-                lines.push(std::mem::take(line));
-                *width = 0.0;
-            }
-        };
-
-        for word in content.split_whitespace() {
-            let word_width = word.chars().count() as f32 * char_step;
-            if !current_line.is_empty() && current_width + char_step + word_width > max_width {
-                flush_line(&mut lines, &mut current_line, &mut current_width);
-            }
-
-            if !current_line.is_empty() {
-                current_line.push(' ');
-                current_width += char_step;
-            }
-
-            if word_width > max_width {
-                for ch in word.chars() {
-                    if !current_line.is_empty() && current_width + char_step > max_width {
-                        flush_line(&mut lines, &mut current_line, &mut current_width);
-                    }
-                    current_line.push(ch);
-                    current_width += char_step;
-                }
-            } else {
-                current_line.push_str(word);
-                current_width += word_width;
-            }
-        }
-
-        flush_line(&mut lines, &mut current_line, &mut current_width);
-
-        if lines.is_empty() {
-            return origin.1;
-        }
-
-        let mut y = origin.1;
-        for line in lines {
-            self.add_text((origin.0, y), height, color, &line);
-            y += line_height;
-        }
-        y
-    }
-
-    fn add_rect_internal(
-        &mut self,
-        min: (f32, f32),
-        max: (f32, f32),
-        color: [f32; 4],
-        uv_bounds: Option<(f32, f32, f32, f32)>,
-        scaled: bool,
-    ) {
-        let mapped = if scaled {
-            self.scaler.project_rect(min, max)
-        } else {
-            let min_x = min.0.min(max.0).clamp(0.0, 1.0);
-            let min_y = min.1.min(max.1).clamp(0.0, 1.0);
-            let max_x = max.0.max(min.0).clamp(0.0, 1.0);
-            let max_y = max.1.max(min.1).clamp(0.0, 1.0);
-            if max_x <= min_x || max_y <= min_y {
-                return;
-            }
-            Some(((min_x, min_y), (max_x, max_y)))
-        };
-
-        let Some((proj_min, proj_max)) = mapped else {
-            return;
-        };
-
-        let x0 = proj_min.0 * 2.0 - 1.0;
-        let x1 = proj_max.0 * 2.0 - 1.0;
-        let y0 = 1.0 - proj_min.1 * 2.0;
-        let y1 = 1.0 - proj_max.1 * 2.0;
-
-        let base = self.vertices.len();
-        if base > (u16::MAX as usize) - 4 {
-            return;
-        }
-        let base_index = base as u16;
-
-        let positions = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-
-        let (uvs, mode) = if let Some((u_min, u_max, v_min, v_max)) = uv_bounds {
-            (
-                [
-                    [u_min, v_min],
-                    [u_max, v_min],
-                    [u_max, v_max],
-                    [u_min, v_max],
-                ],
-                1.0,
-            )
-        } else {
-            ([[0.0, 0.0]; 4], 0.0)
-        };
-
-        for (pos, uv) in positions.into_iter().zip(uvs) {
-            self.vertices.push(UiVertex {
-                position: pos,
-                color,
-                uv,
-                mode,
-            });
-        }
-
-        self.indices.extend_from_slice(&[
-            base_index,
-            base_index + 1,
-            base_index + 2,
-            base_index,
-            base_index + 2,
-            base_index + 3,
-        ]);
-    }
-}
+// UiScaler, font system, and UiGeometry moved to ui.rs.
 
 fn main() -> anyhow::Result<()> {
     println!("╔════════════════════════════════════════╗");

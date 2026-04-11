@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::block::{Axis, BlockFace, BlockType};
 use crate::chunk::{Chunk, CHUNK_HEIGHT, CHUNK_SIZE};
 use crate::electric::{BlockPos3, ElectricalSystem};
+use crate::lighting::LightingSystem;
 use cgmath::Point3;
 use noise::{NoiseFn, Perlin};
 use rand::{rngs::SmallRng, Rng, SeedableRng};
@@ -48,6 +49,12 @@ pub const FLUID_LATERAL_FLOW_CAP: u8 = if (MAX_FLUID_LEVEL + 2) / 3 == 0 {
 pub const WATER_LEVEL: i32 = 84;
 const GLOBAL_TERRAIN_BASE: f64 = 156.0;
 const MAX_WATER_FILL_DEPTH: i32 = 6;
+
+fn block_change_affects_lighting(old_block: BlockType, new_block: BlockType) -> bool {
+    old_block.occludes() != new_block.occludes()
+        || old_block.light_emission() > 0.0
+        || new_block.light_emission() > 0.0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChunkPos {
@@ -802,7 +809,10 @@ impl World {
         let local_y = y as usize;
         let local_z = z.rem_euclid(CHUNK_SIZE as i32) as usize;
 
-        if let Some(chunk) = self.chunks.get(&ChunkPos { x: chunk_x, z: chunk_z }) {
+        if let Some(chunk) = self.chunks.get(&ChunkPos {
+            x: chunk_x,
+            z: chunk_z,
+        }) {
             chunk.get_light(local_x, local_y, local_z)
         } else {
             15 // Default to full light for unloaded chunks
@@ -867,8 +877,7 @@ impl World {
 
             if let Some(chunk) = self.chunks.get(&chunk_pos) {
                 // Collect all fluid positions and their amounts
-                let fluid_cells: Vec<(usize, usize, usize, u8)> =
-                    chunk.fluids_iter().collect();
+                let fluid_cells: Vec<(usize, usize, usize, u8)> = chunk.fluids_iter().collect();
 
                 for (x, y, z, amount) in fluid_cells {
                     if amount == 0 {
@@ -886,10 +895,14 @@ impl World {
 
                         if !below_block.is_solid() && below_fluid < MAX_FLUID_LEVEL {
                             // Flow downward (gravity)
-                            let flow_amount = amount.min(MAX_FLUID_LEVEL - below_fluid).min(FLUID_MIN_FLOW * 3);
+                            let flow_amount = amount
+                                .min(MAX_FLUID_LEVEL - below_fluid)
+                                .min(FLUID_MIN_FLOW * 3);
                             if flow_amount > 0 {
                                 updates.push((x, y, z, amount.saturating_sub(flow_amount)));
-                                let new_below = (below_fluid as u16 + flow_amount as u16).min(MAX_FLUID_LEVEL as u16) as u8;
+                                let new_below = (below_fluid as u16 + flow_amount as u16)
+                                    .min(MAX_FLUID_LEVEL as u16)
+                                    as u8;
                                 self.set_fluid_amount(world_x, world_y - 1, world_z, new_below);
                                 any_changed = true;
                                 continue; // Prioritize downward flow
@@ -914,12 +927,17 @@ impl World {
                             if !neighbor_block.is_solid() {
                                 let level_diff = amount.saturating_sub(neighbor_fluid);
                                 if level_diff > FLUID_FLOW_THRESHOLD as u8 {
-                                    let flow = (level_diff / 4).max(FLUID_MIN_FLOW).min(FLUID_LATERAL_FLOW_CAP);
+                                    let flow = (level_diff / 4)
+                                        .max(FLUID_MIN_FLOW)
+                                        .min(FLUID_LATERAL_FLOW_CAP);
                                     let actual_flow = flow.min(amount.saturating_sub(total_flow));
 
                                     if actual_flow > 0 {
                                         total_flow = total_flow.saturating_add(actual_flow);
-                                        let new_neighbor = (neighbor_fluid as u16 + actual_flow as u16).min(MAX_FLUID_LEVEL as u16) as u8;
+                                        let new_neighbor = (neighbor_fluid as u16
+                                            + actual_flow as u16)
+                                            .min(MAX_FLUID_LEVEL as u16)
+                                            as u8;
                                         self.set_fluid_amount(nx, ny, nz, new_neighbor);
                                         any_changed = true;
                                     }
@@ -935,7 +953,9 @@ impl World {
                     // Evaporate very small amounts
                     if amount <= FLUID_MIN_FLOW && y > 0 {
                         let below_block = self.get_block(world_x, world_y - 1, world_z);
-                        if !below_block.is_solid() || self.get_fluid_amount(world_x, world_y - 1, world_z) == 0 {
+                        if !below_block.is_solid()
+                            || self.get_fluid_amount(world_x, world_y - 1, world_z) == 0
+                        {
                             updates.push((x, y, z, 0));
                             any_changed = true;
                         }
@@ -954,7 +974,7 @@ impl World {
         any_changed
     }
 
-    pub fn finalize_fluid_chunk_state(&mut self, pos: ChunkPos, changed: bool, has_fluid: bool) {
+    pub fn finalize_fluid_chunk_state(&mut self, pos: ChunkPos, changed: bool, _has_fluid: bool) {
         if changed {
             // Chunk has active fluid simulation - keep it in the active set and queue neighbors
             self.active_fluid_chunks.insert(pos);
@@ -1070,7 +1090,7 @@ impl World {
         column: &ColumnInfo,
         atmosphere: &AtmosphereSample,
     ) -> BiomeTints {
-        let mut tints = base_biome_tints(column.biome);
+        let tints = base_biome_tints(column.biome);
         let daylight = atmosphere.daylight;
         let twilight = atmosphere.twilight;
 
@@ -1114,7 +1134,9 @@ impl World {
             .unwrap_or_default()
             .as_secs();
         let random_component = rand::random::<u32>() as u64;
-        let seed = time_seed.wrapping_mul(0x5DEECE66D).wrapping_add(random_component);
+        let seed = time_seed
+            .wrapping_mul(0x5DEECE66D)
+            .wrapping_add(random_component);
 
         let gen = Arc::new(WorldGenContext::new(seed));
         Self {
@@ -1150,13 +1172,13 @@ impl World {
         }
 
         // Calculate lighting for newly generated chunks
-        use crate::lighting::LightingSystem;
         for pos in new_chunks {
             LightingSystem::calculate_skylight(self, pos);
             LightingSystem::calculate_blocklight(self, pos);
         }
 
         let unload_distance = render_distance + 2;
+        let mut unloaded_chunks = Vec::new();
         self.chunks.retain(|pos, _| {
             let dx = (pos.x - player_chunk_x).abs();
             let dz = (pos.z - player_chunk_z).abs();
@@ -1164,9 +1186,15 @@ impl World {
             if !keep {
                 changed = true;
                 self.active_fluid_chunks.remove(pos);
+                unloaded_chunks.push(*pos);
             }
             keep
         });
+
+        for pos in unloaded_chunks {
+            self.electrical.unload_chunk(pos);
+            self.cave_chunk_info.remove(&pos);
+        }
 
         changed
     }
@@ -1446,6 +1474,7 @@ impl World {
 
         let world_pos = BlockPos3::new(x, y, z);
         let is_electrical = block_type.is_electrical();
+        let old_block = self.get_block(x, y, z);
 
         if let Some(chunk) = self.chunks.get_mut(&pos) {
             if !is_electrical {
@@ -1468,6 +1497,11 @@ impl World {
             self.refresh_electrical_block(world_pos);
         }
         self.queue_fluid_chunk_with_neighbors(pos);
+
+        let new_block = self.get_block(x, y, z);
+        if block_change_affects_lighting(old_block, new_block) {
+            LightingSystem::update_light_at(self, x, y, z);
+        }
     }
 
     fn refresh_electrical_block(&mut self, world_pos: BlockPos3) {
@@ -1572,11 +1606,17 @@ impl World {
             self.chunks.insert(pos, self.generate_chunk(pos));
         }
 
+        let old_block = self.get_block(x, y, z);
         if let Some(chunk) = self.chunks.get_mut(&pos) {
             chunk.set_fluid(local_x, local_y, local_z, amount.min(MAX_FLUID_LEVEL));
         }
 
         self.queue_fluid_chunk_with_neighbors(pos);
+
+        let new_block = self.get_block(x, y, z);
+        if block_change_affects_lighting(old_block, new_block) {
+            LightingSystem::update_light_at(self, x, y, z);
+        }
     }
 
     pub fn add_fluid(&mut self, x: i32, y: i32, z: i32, amount: u8) {

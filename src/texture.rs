@@ -1,7 +1,7 @@
 use wgpu::util::DeviceExt;
 
 pub const TILE_SIZE: u32 = 16;
-pub const ATLAS_COLS: u32 = 39;
+pub const ATLAS_COLS: u32 = 45;
 pub const ATLAS_ROWS: u32 = 1;
 pub const ATLAS_WIDTH: u32 = TILE_SIZE * ATLAS_COLS;
 pub const ATLAS_HEIGHT: u32 = TILE_SIZE * ATLAS_ROWS;
@@ -30,6 +30,14 @@ pub const TILE_FLOWER_TULIP_PETAL: TileCoord = (12, 0);
 pub const TILE_FLOWER_STEM: TileCoord = (36, 0);
 pub const TILE_FLOWER_LEAF: TileCoord = (37, 0);
 pub const TILE_GLOW_SHROOM_CAP: TileCoord = (38, 0);
+
+// Tool and material tiles
+pub const TILE_PICKAXE: TileCoord = (39, 0);
+pub const TILE_AXE: TileCoord = (40, 0);
+pub const TILE_SHOVEL: TileCoord = (41, 0);
+pub const TILE_SWORD: TileCoord = (42, 0);
+pub const TILE_PLANK: TileCoord = (43, 0);
+pub const TILE_STICK: TileCoord = (44, 0);
 
 pub fn atlas_uv_bounds(tile_x: u32, tile_y: u32) -> (f32, f32, f32, f32) {
     let tile_width = 1.0 / ATLAS_COLS as f32;
@@ -287,6 +295,14 @@ fn generate_tiles(pixels: &mut [u8]) {
         TILE_GROUND_SIDE_UNCONNECTED.1,
         |gx, gy, lx, ly| ground_connection_side_pattern(gx, gy, lx, ly, false),
     );
+
+    // Tool and material tiles
+    fill_tile_rgba(pixels, TILE_PICKAXE.0, TILE_PICKAXE.1, pickaxe_pattern);
+    fill_tile_rgba(pixels, TILE_AXE.0, TILE_AXE.1, axe_pattern);
+    fill_tile_rgba(pixels, TILE_SHOVEL.0, TILE_SHOVEL.1, shovel_pattern);
+    fill_tile_rgba(pixels, TILE_SWORD.0, TILE_SWORD.1, sword_pattern);
+    fill_tile_rgba(pixels, TILE_PLANK.0, TILE_PLANK.1, plank_pattern);
+    fill_tile_rgba(pixels, TILE_STICK.0, TILE_STICK.1, stick_pattern);
 }
 
 fn fill_tile<F>(pixels: &mut [u8], tile_x: u32, tile_y: u32, mut f: F)
@@ -1221,4 +1237,168 @@ fn ground_connection_side_pattern(gx: u32, gy: u32, lx: u32, ly: u32, connected:
         [0.08, 0.09, 0.12],
         389,
     )
+}
+
+// ── Tool and material pixel-art patterns ───────────────────────────
+
+/// Pickaxe: diagonal handle from bottom-left to center, T-shaped head at top-right
+fn pickaxe_pattern(_gx: u32, _gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let x = lx as i32;
+    let y = ly as i32;
+
+    // Handle: diagonal from (2,13) to (8,7)
+    let on_handle = (x + y >= 14) && (x + y <= 16) && x >= 2 && x <= 9 && y >= 6 && y <= 14;
+
+    // Head: horizontal bar at top
+    let on_head =
+        (y >= 2 && y <= 4) && (x >= 7 && x <= 14) || (y >= 1 && y <= 5) && (x >= 9 && x <= 12);
+
+    // Head pick point
+    let on_point = y == 3 && (x == 14 || x == 15);
+
+    let n = noise(lx, ly, 701);
+
+    if on_head || on_point {
+        // Stone-gray head
+        let v = 0.6 + n * 0.15;
+        [v, v, v * 0.95, 1.0]
+    } else if on_handle {
+        // Brown wooden handle
+        let v = 0.45 + n * 0.1;
+        [v, v * 0.7, v * 0.4, 1.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0] // Transparent
+    }
+}
+
+/// Axe: diagonal handle, wedge-shaped head at top-right
+fn axe_pattern(_gx: u32, _gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let x = lx as i32;
+    let y = ly as i32;
+
+    // Handle: diagonal from (2,13) to (8,7)
+    let on_handle = (x + y >= 14) && (x + y <= 16) && x >= 2 && x <= 9 && y >= 6 && y <= 14;
+
+    // Axe head: wedge shape at top-right
+    let on_head = (y >= 2 && y <= 7) && (x >= 8 && x <= 13) && (x - 8 >= (y - 2) / 2);
+
+    let n = noise(lx, ly, 709);
+
+    if on_head {
+        let v = 0.6 + n * 0.15;
+        [v, v, v * 0.95, 1.0]
+    } else if on_handle {
+        let v = 0.45 + n * 0.1;
+        [v, v * 0.7, v * 0.4, 1.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// Shovel: diagonal handle, rounded blade at top
+fn shovel_pattern(_gx: u32, _gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let x = lx as i32;
+    let y = ly as i32;
+
+    // Handle: diagonal from (3,14) to (8,7)
+    let on_handle = (x + y >= 15) && (x + y <= 17) && x >= 3 && x <= 9 && y >= 7 && y <= 14;
+
+    // Blade: rounded rectangle at top
+    let cx = 10.0_f32;
+    let cy = 4.0_f32;
+    let dx = (x as f32 - cx).abs();
+    let dy = (y as f32 - cy).abs();
+    let on_blade = dx <= 3.5 && dy <= 3.5 && (dx * dx + dy * dy) < 16.0;
+
+    let n = noise(lx, ly, 719);
+
+    if on_blade {
+        let v = 0.55 + n * 0.15;
+        [v, v, v * 0.95, 1.0]
+    } else if on_handle {
+        let v = 0.45 + n * 0.1;
+        [v, v * 0.7, v * 0.4, 1.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// Sword: vertical handle at bottom, blade tapering to a point at top
+fn sword_pattern(_gx: u32, _gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let x = lx as i32;
+    let y = ly as i32;
+
+    // Handle: bottom center
+    let on_handle = (x >= 7 && x <= 8) && (y >= 11 && y <= 15);
+
+    // Guard: horizontal bar
+    let on_guard = (x >= 5 && x <= 10) && (y >= 9 && y <= 10);
+
+    // Blade: tapers upward from guard
+    let blade_half_width = if y <= 1 {
+        0
+    } else if y <= 4 {
+        1
+    } else {
+        2
+    };
+    let on_blade = (y >= 1 && y <= 9) && (x - 7).abs() <= blade_half_width && (x >= 6 && x <= 9);
+
+    // Tip
+    let on_tip = y == 0 && (x == 7 || x == 8);
+
+    let n = noise(lx, ly, 727);
+
+    if on_blade || on_tip {
+        // Bright metallic blade
+        let v = 0.7 + n * 0.12;
+        [v, v, v * 0.98, 1.0]
+    } else if on_guard {
+        // Dark guard
+        let v = 0.35 + n * 0.08;
+        [v, v * 0.8, v * 0.3, 1.0]
+    } else if on_handle {
+        // Brown handle
+        let v = 0.4 + n * 0.1;
+        [v, v * 0.65, v * 0.35, 1.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+/// Plank: wooden plank item
+fn plank_pattern(gx: u32, gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let base = [0.72, 0.56, 0.32];
+    let grain = fbm_signed(gx, gy.wrapping_add(lx), 173) * 0.1;
+    let n = noise(gx, gy, 181) * 0.06;
+
+    // Plank shape: rectangular with small border
+    let margin = 2;
+    if lx < margin || lx >= TILE_SIZE - margin || ly < margin || ly >= TILE_SIZE - margin {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+
+    [
+        (base[0] + grain + n).clamp(0.0, 1.0),
+        (base[1] + grain * 0.7 + n * 0.5).clamp(0.0, 1.0),
+        (base[2] + grain * 0.3 + n * 0.3).clamp(0.0, 1.0),
+        1.0,
+    ]
+}
+
+/// Stick: thin brown stick
+fn stick_pattern(_gx: u32, _gy: u32, lx: u32, ly: u32) -> [f32; 4] {
+    let x = lx as i32;
+    let y = ly as i32;
+
+    // Diagonal stick from bottom-left to top-right
+    let on_stick = (x + y >= 13) && (x + y <= 17) && x >= 2 && x <= 13 && y >= 2 && y <= 13;
+
+    if on_stick {
+        let n = noise(lx, ly, 191);
+        let v = 0.5 + n * 0.12;
+        [v, v * 0.7, v * 0.35, 1.0]
+    } else {
+        [0.0, 0.0, 0.0, 0.0]
+    }
 }

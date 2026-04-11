@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 
-use crate::block::BlockType;
 use crate::chunk::{CHUNK_HEIGHT, CHUNK_SIZE};
 use crate::world::{ChunkPos, World};
 
@@ -10,16 +9,18 @@ pub struct LightingSystem;
 impl LightingSystem {
     /// Calculate initial skylight for a chunk (top-down flood fill)
     pub fn calculate_skylight(world: &mut World, chunk_pos: ChunkPos) {
-        // Step 1: Set top layer to max skylight (15)
+        // Reset old skylight before rebuilding the column values.
         for x in 0..CHUNK_SIZE {
             for z in 0..CHUNK_SIZE {
-                if let Some(chunk) = world.chunks_mut().get_mut(&chunk_pos) {
-                    chunk.set_skylight(x, CHUNK_HEIGHT - 1, z, 15);
+                for y in 0..CHUNK_HEIGHT {
+                    if let Some(chunk) = world.chunks_mut().get_mut(&chunk_pos) {
+                        chunk.set_skylight(x, y, z, 0);
+                    }
                 }
             }
         }
 
-        // Step 2: Propagate skylight downward through transparent blocks
+        // Propagate skylight downward through transparent blocks.
         for x in 0..CHUNK_SIZE {
             for z in 0..CHUNK_SIZE {
                 let mut light_level = 15u8;
@@ -28,12 +29,11 @@ impl LightingSystem {
                     if let Some(chunk) = world.chunks_mut().get_mut(&chunk_pos) {
                         let block = chunk.get_block(x, y, z);
 
-                        // Set current light level
-                        chunk.set_skylight(x, y, z, light_level);
-
-                        // If block is opaque, stop skylight
                         if block.occludes() {
+                            chunk.set_skylight(x, y, z, 0);
                             light_level = 0;
+                        } else {
+                            chunk.set_skylight(x, y, z, light_level);
                         }
                     }
                 }
@@ -74,9 +74,12 @@ impl LightingSystem {
 
             // Check all 6 neighbors
             for (dx, dy, dz) in [
-                (1, 0, 0), (-1, 0, 0),
-                (0, 1, 0), (0, -1, 0),
-                (0, 0, 1), (0, 0, -1),
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
             ] {
                 let nx = wx + dx;
                 let ny = wy + dy;
@@ -113,6 +116,17 @@ impl LightingSystem {
     pub fn calculate_blocklight(world: &mut World, chunk_pos: ChunkPos) {
         let mut queue = VecDeque::new();
 
+        // Reset old blocklight before rebuilding the propagation field.
+        for x in 0..CHUNK_SIZE {
+            for y in 0..CHUNK_HEIGHT {
+                for z in 0..CHUNK_SIZE {
+                    if let Some(chunk) = world.chunks_mut().get_mut(&chunk_pos) {
+                        chunk.set_blocklight(x, y, z, 0);
+                    }
+                }
+            }
+        }
+
         // Find all light-emitting blocks
         for x in 0..CHUNK_SIZE {
             for y in 0..CHUNK_HEIGHT {
@@ -148,9 +162,12 @@ impl LightingSystem {
 
             // Check all 6 neighbors
             for (dx, dy, dz) in [
-                (1, 0, 0), (-1, 0, 0),
-                (0, 1, 0), (0, -1, 0),
-                (0, 0, 1), (0, 0, -1),
+                (1, 0, 0),
+                (-1, 0, 0),
+                (0, 1, 0),
+                (0, -1, 0),
+                (0, 0, 1),
+                (0, 0, -1),
             ] {
                 let nx = wx + dx;
                 let ny = wy + dy;
@@ -184,7 +201,7 @@ impl LightingSystem {
     }
 
     /// Recalculate lighting after block placement/removal
-    pub fn update_light_at(world: &mut World, world_x: i32, world_y: i32, world_z: i32) {
+    pub fn update_light_at(world: &mut World, world_x: i32, _world_y: i32, world_z: i32) {
         let chunk_pos = ChunkPos {
             x: world_x.div_euclid(CHUNK_SIZE as i32),
             z: world_z.div_euclid(CHUNK_SIZE as i32),

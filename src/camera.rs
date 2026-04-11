@@ -1,5 +1,5 @@
 use cgmath::{perspective, vec3, InnerSpace, Matrix4, Point3, Rad, Vector3};
-use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event::{ElementState, WindowEvent};
 use winit::keyboard::{KeyCode, PhysicalKey};
 
 pub const PLAYER_HEIGHT: f32 = 1.8;
@@ -80,6 +80,11 @@ impl Projection {
         self.base_fov
     }
 
+    pub fn set_base_fov(&mut self, fov: Rad<f32>) {
+        self.base_fov = fov;
+        self.target_fov = fov;
+    }
+
     pub fn set_target_fov(&mut self, fov: Rad<f32>) {
         self.target_fov = fov;
     }
@@ -124,7 +129,6 @@ pub struct CameraController {
     is_right_pressed: bool,
     is_jump_pressed: bool,
     is_sprint_pressed: bool,
-    scroll: f32,
     velocity_y: f32,
     is_on_ground: bool,
     horizontal_velocity: Vector3<f32>,
@@ -151,7 +155,6 @@ impl CameraController {
             is_right_pressed: false,
             is_jump_pressed: false,
             is_sprint_pressed: false,
-            scroll: 0.0,
             velocity_y: 0.0,
             is_on_ground: true, // Start on ground
             horizontal_velocity: Vector3::new(0.0, 0.0, 0.0),
@@ -183,14 +186,7 @@ impl CameraController {
                 }
                 false
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                let scroll_amount = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => *y * 0.1,
-                    MouseScrollDelta::PixelDelta(pos) => pos.y as f32 * 0.01,
-                };
-                self.scroll += scroll_amount;
-                true
-            }
+            WindowEvent::MouseWheel { .. } => false,
             _ => false,
         }
     }
@@ -351,15 +347,11 @@ impl CameraController {
                 self.velocity_y = 0.0;
             }
         }
-
-        camera.position += Camera::UP * self.scroll;
-        self.scroll = 0.0;
     }
 
     pub fn reset_motion(&mut self) {
         self.horizontal_velocity = Vector3::new(0.0, 0.0, 0.0);
         self.velocity_y = 0.0;
-        self.scroll = 0.0;
     }
 }
 

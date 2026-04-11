@@ -1,4 +1,7 @@
 use crate::block::BlockType;
+use crate::texture::{
+    TileCoord, TILE_AXE, TILE_PICKAXE, TILE_PLANK, TILE_SHOVEL, TILE_STICK, TILE_SWORD,
+};
 
 /// Represents an item that can be held in inventory
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +23,13 @@ impl MaterialType {
         match self {
             MaterialType::Plank => "Plank",
             MaterialType::Stick => "Stick",
+        }
+    }
+
+    pub fn atlas_tile(&self) -> TileCoord {
+        match self {
+            MaterialType::Plank => TILE_PLANK,
+            MaterialType::Stick => TILE_STICK,
         }
     }
 }
@@ -139,20 +149,28 @@ impl ToolType {
     pub fn max_durability(&self) -> u32 {
         match self {
             // Wooden tools: 59
-            ToolType::WoodenPickaxe | ToolType::WoodenAxe
-            | ToolType::WoodenShovel | ToolType::WoodenSword => 59,
+            ToolType::WoodenPickaxe
+            | ToolType::WoodenAxe
+            | ToolType::WoodenShovel
+            | ToolType::WoodenSword => 59,
 
             // Stone tools: 131
-            ToolType::StonePickaxe | ToolType::StoneAxe
-            | ToolType::StoneShovel | ToolType::StoneSword => 131,
+            ToolType::StonePickaxe
+            | ToolType::StoneAxe
+            | ToolType::StoneShovel
+            | ToolType::StoneSword => 131,
 
             // Iron tools: 250
-            ToolType::IronPickaxe | ToolType::IronAxe
-            | ToolType::IronShovel | ToolType::IronSword => 250,
+            ToolType::IronPickaxe
+            | ToolType::IronAxe
+            | ToolType::IronShovel
+            | ToolType::IronSword => 250,
 
             // Diamond tools: 1561
-            ToolType::DiamondPickaxe | ToolType::DiamondAxe
-            | ToolType::DiamondShovel | ToolType::DiamondSword => 1561,
+            ToolType::DiamondPickaxe
+            | ToolType::DiamondAxe
+            | ToolType::DiamondShovel
+            | ToolType::DiamondSword => 1561,
         }
     }
 
@@ -187,8 +205,10 @@ impl ToolType {
     pub fn is_effective_for(&self, block: BlockType) -> bool {
         match self {
             // Pickaxes are effective for stone and ores
-            ToolType::WoodenPickaxe | ToolType::StonePickaxe
-            | ToolType::IronPickaxe | ToolType::DiamondPickaxe => {
+            ToolType::WoodenPickaxe
+            | ToolType::StonePickaxe
+            | ToolType::IronPickaxe
+            | ToolType::DiamondPickaxe => {
                 matches!(
                     block,
                     BlockType::Stone
@@ -200,37 +220,86 @@ impl ToolType {
             }
 
             // Axes are effective for wood
-            ToolType::WoodenAxe | ToolType::StoneAxe
-            | ToolType::IronAxe | ToolType::DiamondAxe => {
+            ToolType::WoodenAxe | ToolType::StoneAxe | ToolType::IronAxe | ToolType::DiamondAxe => {
                 matches!(block, BlockType::Wood)
             }
 
             // Shovels are effective for dirt, sand, gravel
-            ToolType::WoodenShovel | ToolType::StoneShovel
-            | ToolType::IronShovel | ToolType::DiamondShovel => {
+            ToolType::WoodenShovel
+            | ToolType::StoneShovel
+            | ToolType::IronShovel
+            | ToolType::DiamondShovel => {
                 matches!(block, BlockType::Dirt | BlockType::Sand | BlockType::Grass)
             }
 
             // Swords are not particularly effective for any block
-            ToolType::WoodenSword | ToolType::StoneSword
-            | ToolType::IronSword | ToolType::DiamondSword => false,
+            ToolType::WoodenSword
+            | ToolType::StoneSword
+            | ToolType::IronSword
+            | ToolType::DiamondSword => false,
+        }
+    }
+
+    /// Get the atlas tile for this tool's category shape
+    pub fn atlas_tile(&self) -> TileCoord {
+        match self.category() {
+            ToolCategory::Pickaxe => TILE_PICKAXE,
+            ToolCategory::Axe => TILE_AXE,
+            ToolCategory::Shovel => TILE_SHOVEL,
+            ToolCategory::Sword => TILE_SWORD,
+        }
+    }
+
+    /// Get an RGBA tint based on the tool's material tier
+    pub fn material_tint(&self) -> [f32; 4] {
+        match self {
+            // Wooden tools: warm brown tint
+            ToolType::WoodenPickaxe
+            | ToolType::WoodenAxe
+            | ToolType::WoodenShovel
+            | ToolType::WoodenSword => [0.85, 0.7, 0.45, 1.0],
+
+            // Stone tools: neutral gray
+            ToolType::StonePickaxe
+            | ToolType::StoneAxe
+            | ToolType::StoneShovel
+            | ToolType::StoneSword => [1.0, 1.0, 1.0, 1.0],
+
+            // Iron tools: slight blue-silver
+            ToolType::IronPickaxe
+            | ToolType::IronAxe
+            | ToolType::IronShovel
+            | ToolType::IronSword => [0.85, 0.9, 1.0, 1.0],
+
+            // Diamond tools: cyan/teal
+            ToolType::DiamondPickaxe
+            | ToolType::DiamondAxe
+            | ToolType::DiamondShovel
+            | ToolType::DiamondSword => [0.5, 0.95, 0.9, 1.0],
         }
     }
 
     /// Get the tool category
     pub fn category(&self) -> ToolCategory {
         match self {
-            ToolType::WoodenPickaxe | ToolType::StonePickaxe
-            | ToolType::IronPickaxe | ToolType::DiamondPickaxe => ToolCategory::Pickaxe,
+            ToolType::WoodenPickaxe
+            | ToolType::StonePickaxe
+            | ToolType::IronPickaxe
+            | ToolType::DiamondPickaxe => ToolCategory::Pickaxe,
 
-            ToolType::WoodenAxe | ToolType::StoneAxe
-            | ToolType::IronAxe | ToolType::DiamondAxe => ToolCategory::Axe,
+            ToolType::WoodenAxe | ToolType::StoneAxe | ToolType::IronAxe | ToolType::DiamondAxe => {
+                ToolCategory::Axe
+            }
 
-            ToolType::WoodenShovel | ToolType::StoneShovel
-            | ToolType::IronShovel | ToolType::DiamondShovel => ToolCategory::Shovel,
+            ToolType::WoodenShovel
+            | ToolType::StoneShovel
+            | ToolType::IronShovel
+            | ToolType::DiamondShovel => ToolCategory::Shovel,
 
-            ToolType::WoodenSword | ToolType::StoneSword
-            | ToolType::IronSword | ToolType::DiamondSword => ToolCategory::Sword,
+            ToolType::WoodenSword
+            | ToolType::StoneSword
+            | ToolType::IronSword
+            | ToolType::DiamondSword => ToolCategory::Sword,
         }
     }
 }

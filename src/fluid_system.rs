@@ -79,10 +79,10 @@ impl FluidSystem {
         };
 
         Self {
-            sender: Some(command_tx),
+            sender: worker_handle.as_ref().map(|_| command_tx),
             result_receiver: result_rx,
             pending_tiles: HashSet::new(),
-            worker_handle,  // Already an Option, don't wrap again
+            worker_handle, // Already an Option, don't wrap again
             gpu_times: VecDeque::new(),
             gpu_overloaded_until: Instant::now(),
             npu_available: npu::is_available(),
@@ -230,7 +230,7 @@ impl FluidSystem {
     }
 
     pub fn fallback_step(&mut self, world: &mut World) -> bool {
-        if !self.is_overloaded() {
+        if self.sender.is_some() && !self.is_overloaded() {
             return false;
         }
 

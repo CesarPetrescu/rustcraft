@@ -93,6 +93,14 @@ impl Inventory {
             return;
         }
 
+        // Don't cycle if the slot holds a non-block item (tool or material)
+        if let Some(item) = self.hotbar[slot] {
+            match item {
+                ItemType::Tool(_, _) | ItemType::Material(_) => return,
+                ItemType::Block(_) => {}
+            }
+        }
+
         let total = AVAILABLE_BLOCKS.len() as i32;
         if total == 0 {
             return;
@@ -103,8 +111,7 @@ impl Inventory {
                 ItemType::Block(block) => AVAILABLE_BLOCKS
                     .iter()
                     .position(|candidate| *candidate == block),
-                ItemType::Tool(_, _) => None,
-                ItemType::Material(_) => None,
+                _ => None,
             })
             .unwrap_or(0) as i32;
         let next_index = (current_index + delta).rem_euclid(total) as usize;
@@ -137,4 +144,3 @@ impl Inventory {
         false
     }
 }
-

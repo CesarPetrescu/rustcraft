@@ -1,4 +1,4 @@
-use crate::{block::RenderKind, world::World};
+use crate::world::World;
 use cgmath::{InnerSpace, Point3, Vector3};
 
 pub struct RaycastHit {
@@ -23,14 +23,44 @@ pub fn raycast(
     let mut voxel_z = block_index(origin.z);
 
     // Direction to step in each axis (-1, 0, or 1)
-    let step_x = if direction.x > 0.0 { 1 } else if direction.x < 0.0 { -1 } else { 0 };
-    let step_y = if direction.y > 0.0 { 1 } else if direction.y < 0.0 { -1 } else { 0 };
-    let step_z = if direction.z > 0.0 { 1 } else if direction.z < 0.0 { -1 } else { 0 };
+    let step_x = if direction.x > 0.0 {
+        1
+    } else if direction.x < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let step_y = if direction.y > 0.0 {
+        1
+    } else if direction.y < 0.0 {
+        -1
+    } else {
+        0
+    };
+    let step_z = if direction.z > 0.0 {
+        1
+    } else if direction.z < 0.0 {
+        -1
+    } else {
+        0
+    };
 
     // Distance to travel along ray to cross one voxel boundary in each axis
-    let t_delta_x = if direction.x != 0.0 { (1.0 / direction.x).abs() } else { f32::MAX };
-    let t_delta_y = if direction.y != 0.0 { (1.0 / direction.y).abs() } else { f32::MAX };
-    let t_delta_z = if direction.z != 0.0 { (1.0 / direction.z).abs() } else { f32::MAX };
+    let t_delta_x = if direction.x != 0.0 {
+        (1.0 / direction.x).abs()
+    } else {
+        f32::MAX
+    };
+    let t_delta_y = if direction.y != 0.0 {
+        (1.0 / direction.y).abs()
+    } else {
+        f32::MAX
+    };
+    let t_delta_z = if direction.z != 0.0 {
+        (1.0 / direction.z).abs()
+    } else {
+        f32::MAX
+    };
 
     // Distance along ray to next voxel boundary in each axis
     let mut t_max_x = next_boundary_t(origin.x, direction.x, voxel_x);
@@ -44,7 +74,7 @@ pub fn raycast(
     for _ in 0..max_steps {
         // Check current voxel
         let block = world.get_block(voxel_x, voxel_y, voxel_z);
-        if block.is_solid() || matches!(block.render_kind(), RenderKind::Electrical(_)) {
+        if block != crate::block::BlockType::Air && block != crate::block::BlockType::Water {
             return Some(RaycastHit {
                 block_pos: (voxel_x, voxel_y, voxel_z),
                 normal,

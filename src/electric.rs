@@ -44,8 +44,8 @@ pub struct ComponentParams {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ComponentTelemetry {
-    pub voltage_local: f32,      // Voltage drop across this component (local)
-    pub voltage_ground: f32,     // Voltage at positive terminal relative to ground (global)
+    pub voltage_local: f32,  // Voltage drop across this component (local)
+    pub voltage_ground: f32, // Voltage at positive terminal relative to ground (global)
     pub current: f32,
 }
 
@@ -363,6 +363,34 @@ impl ElectricalSystem {
         }
     }
 
+    pub fn unload_chunk(&mut self, chunk: ChunkPos) {
+        let mut removed_positions = Vec::new();
+        self.nodes.retain(|pos, _| {
+            let keep = block_chunk(*pos) != chunk;
+            if !keep {
+                removed_positions.push(*pos);
+            }
+            keep
+        });
+
+        if removed_positions.is_empty() {
+            return;
+        }
+
+        for pos in removed_positions {
+            for dir in NEIGHBOR_DIRS {
+                let neighbor = pos.offset(dir);
+                if block_chunk(neighbor) != chunk && self.nodes.contains_key(&neighbor) {
+                    self.dirty_blocks.insert(neighbor);
+                }
+            }
+        }
+
+        self.rebuild_networks();
+        self.update_telemetry();
+        self.dirty_blocks.clear();
+    }
+
     pub fn set_axis(&mut self, world_pos: BlockPos3, face: BlockFace, axis: Axis) {
         if let Some(entry) = self.nodes.get_mut(&world_pos) {
             if let Some(node) = entry.get_mut(face) {
@@ -545,11 +573,7 @@ impl ElectricalSystem {
         }
 
         // Check all external neighbors and count potential connections for each axis
-        let mut axis_scores: [(Axis, usize); 3] = [
-            (Axis::X, 0),
-            (Axis::Y, 0),
-            (Axis::Z, 0),
-        ];
+        let mut axis_scores: [(Axis, usize); 3] = [(Axis::X, 0), (Axis::Y, 0), (Axis::Z, 0)];
 
         for (idx, dir) in NEIGHBOR_DIRS.iter().enumerate() {
             let neighbor_pos = world_pos.offset(*dir);
@@ -654,57 +678,22 @@ impl ElectricalSystem {
                         params: current_node.params,
                     });
 
-                    let connectors = current_node.connectors();
-                    for (idx, dir) in NEIGHBOR_DIRS.iter().enumerate() {
-                        if !connectors[idx] {
-                            continue;
-                        }
-                        let neighbor_pos = current.pos.offset(*dir);
-                        let opposite = opposite_index(idx);
-                        if let Some(neighbors) = self.nodes.get(&neighbor_pos) {
-                            for (neighbor_face, neighbor_node) in neighbors.iter() {
-                                if !neighbor_node.connectors()[opposite] {
-                                    continue;
-                                }
-                                let neighbor_key = AttachmentKey {
-                                    pos: neighbor_pos,
-                                    face: neighbor_face,
-                                };
-                                if visited.contains(&neighbor_key) {
-                                    continue;
-                                }
-                                queue.push_back(neighbor_key);
-                            }
-                        }
-                    }
-
-                    if let Some(entry) = self.nodes.get(&current.pos) {
-                        for (other_face, other_node) in entry.iter() {
-                            if other_face == current.face {
-                                continue;
-                            }
-                            let other_connectors = other_node.connectors();
-                            let mut shared = false;
-                            for (idx, has_connector) in connectors.iter().enumerate() {
-                                if *has_connector && other_connectors[idx] {
-                                    shared = true;
-                                    break;
-                                }
-                            }
-                            if shared {
-                                let neighbor_key = AttachmentKey {
-                                    pos: current.pos,
-                                    face: other_face,
-                                };
-                                if !visited.contains(&neighbor_key) {
-                                    queue.push_back(neighbor_key);
-                                }
-                            }
+                    for neighbor_key in self.connected_neighbors(current) {
+                        if !visited.contains(&neighbor_key) {
+                            queue.push_back(neighbor_key);
                         }
                     }
                 }
 
                 if !network.elements.is_empty() {
+                    network.elements.sort_by_key(|element| {
+                        (
+                            element.position.x,
+                            element.position.y,
+                            element.position.z,
+                            face_index(element.face),
+                        )
+                    });
                     self.networks.push(network);
                 }
             }
@@ -721,6 +710,56 @@ impl ElectricalSystem {
         self.nodes
             .get_mut(&key.pos)
             .and_then(|entry| entry.get_mut(key.face))
+    }
+
+    fn connected_neighbors(&self, key: AttachmentKey) -> Vec<AttachmentKey> {
+        let Some(current_node) = self.node_ref(key) else {
+            return Vec::new();
+        };
+
+        let connectors = current_node.connectors();
+        let mut neighbors = Vec::new();
+
+        for (idx, dir) in NEIGHBOR_DIRS.iter().enumerate() {
+            if !connectors[idx] {
+                continue;
+            }
+            let neighbor_pos = key.pos.offset(*dir);
+            let opposite = opposite_index(idx);
+            if let Some(face_nodes) = self.nodes.get(&neighbor_pos) {
+                for (neighbor_face, neighbor_node) in face_nodes.iter() {
+                    if neighbor_node.connectors()[opposite] {
+                        neighbors.push(AttachmentKey {
+                            pos: neighbor_pos,
+                            face: neighbor_face,
+                        });
+                    }
+                }
+            }
+        }
+
+        if let Some(entry) = self.nodes.get(&key.pos) {
+            for (other_face, other_node) in entry.iter() {
+                if other_face == key.face {
+                    continue;
+                }
+                let other_connectors = other_node.connectors();
+                if connectors
+                    .iter()
+                    .enumerate()
+                    .any(|(idx, has_connector)| *has_connector && other_connectors[idx])
+                {
+                    neighbors.push(AttachmentKey {
+                        pos: key.pos,
+                        face: other_face,
+                    });
+                }
+            }
+        }
+
+        neighbors.sort_by_key(|neighbor| attachment_sort_key(*neighbor));
+        neighbors.dedup();
+        neighbors
     }
 
     fn update_telemetry(&mut self) {
@@ -792,50 +831,72 @@ impl ElectricalSystem {
                 }
             }
 
-            // Calculate ground-relative voltages for components in this network
-            // We'll trace through the circuit starting from ground (0V) and accumulate voltage changes
-            let mut node_voltages: std::collections::HashMap<AttachmentKey, f32> = std::collections::HashMap::new();
+            // Calculate ground-relative voltages using a deterministic walk that starts from ground.
+            let mut node_voltages: std::collections::HashMap<AttachmentKey, f32> =
+                std::collections::HashMap::new();
 
             if has_loop {
-                // Start from ground nodes (0V)
-                let mut voltage_acc = 0.0f32;
+                let mut distance_from_ground: std::collections::HashMap<AttachmentKey, usize> =
+                    std::collections::HashMap::new();
+                let mut queue = VecDeque::new();
 
-                // First, find ground nodes and voltage sources to establish reference points
                 for element in &network.elements {
+                    if element.component != ElectricalComponent::Ground {
+                        continue;
+                    }
+
                     let key = AttachmentKey {
                         pos: element.position,
                         face: element.face,
                     };
+                    distance_from_ground.insert(key, 0);
+                    node_voltages.insert(key, 0.0);
+                    queue.push_back(key);
+                }
 
-                    if element.component == ElectricalComponent::Ground {
-                        // Ground nodes are at 0V at both terminals
-                        node_voltages.insert(key, 0.0);
+                while let Some(current_key) = queue.pop_front() {
+                    let next_distance =
+                        distance_from_ground.get(&current_key).copied().unwrap_or(0) + 1;
+
+                    for neighbor in self.connected_neighbors(current_key) {
+                        if distance_from_ground.contains_key(&neighbor) {
+                            continue;
+                        }
+                        distance_from_ground.insert(neighbor, next_distance);
+                        queue.push_back(neighbor);
                     }
                 }
 
-                // Now trace through other components
-                // For components with current flowing through them, calculate voltage at positive terminal
-                for element in &network.elements {
+                let mut ordered_elements: Vec<&NetworkElement> = network.elements.iter().collect();
+                ordered_elements.sort_by_key(|element| {
+                    let key = AttachmentKey {
+                        pos: element.position,
+                        face: element.face,
+                    };
+                    (
+                        distance_from_ground
+                            .get(&key)
+                            .copied()
+                            .unwrap_or(usize::MAX),
+                        attachment_sort_key(key),
+                    )
+                });
+
+                let mut voltage_acc = 0.0f32;
+                for element in ordered_elements {
                     let key = AttachmentKey {
                         pos: element.position,
                         face: element.face,
                     };
 
                     if element.component == ElectricalComponent::Ground {
-                        continue; // Already handled
+                        continue;
                     }
 
-                    // For simplicity, we'll calculate based on position in element list
-                    // In a proper implementation, we'd trace the actual connections
                     if element.component == ElectricalComponent::VoltageSource {
-                        // Voltage source: positive terminal is at +source_voltage relative to negative
-                        // Assuming negative terminal is connected towards ground
                         voltage_acc = source_voltage;
                         node_voltages.insert(key, voltage_acc);
                     } else if let Some(resistance) = element.params.resistance_ohms {
-                        // Resistor/wire: voltage drops by I*R
-                        // The positive terminal voltage depends on circuit position
-                        // For now, we'll set it based on accumulated voltage
                         node_voltages.insert(key, voltage_acc);
                         voltage_acc -= current * resistance;
                     } else {
@@ -866,11 +927,14 @@ impl ElectricalSystem {
 
                 let voltage_ground = node_voltages.get(&key).copied().unwrap_or(0.0);
 
-                telemetry_updates.push((key, ComponentTelemetry {
-                    current,
-                    voltage_local,
-                    voltage_ground,
-                }));
+                telemetry_updates.push((
+                    key,
+                    ComponentTelemetry {
+                        current,
+                        voltage_local,
+                        voltage_ground,
+                    },
+                ));
             }
         }
 
@@ -952,4 +1016,15 @@ fn opposite_index(idx: usize) -> usize {
         5 => 4,
         _ => unreachable!(),
     }
+}
+
+fn block_chunk(pos: BlockPos3) -> ChunkPos {
+    ChunkPos {
+        x: pos.x.div_euclid(CHUNK_SIZE as i32),
+        z: pos.z.div_euclid(CHUNK_SIZE as i32),
+    }
+}
+
+fn attachment_sort_key(key: AttachmentKey) -> (i32, i32, i32, usize) {
+    (key.pos.x, key.pos.y, key.pos.z, face_index(key.face))
 }

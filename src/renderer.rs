@@ -11,8 +11,8 @@ use winit::window::Window;
 
 use crate::block::BlockType;
 use crate::camera::{Camera, Projection};
-use crate::electric::{ComponentTelemetry, ElectricalComponent};
 use crate::chunk::{CHUNK_HEIGHT, CHUNK_SIZE};
+use crate::electric::{ComponentTelemetry, ElectricalComponent};
 use crate::mesh::{self, MeshData, Vertex as BlockVertex};
 use crate::texture::TextureAtlas;
 use crate::world::{AtmosphereSample, ChunkPos, World};
@@ -221,9 +221,21 @@ impl Frustum {
     fn intersects_aabb(&self, min: [f32; 3], max: [f32; 3]) -> bool {
         for plane in &self.planes {
             let mut positive = [0.0; 3];
-            positive[0] = if plane.normal.x >= 0.0 { max[0] } else { min[0] };
-            positive[1] = if plane.normal.y >= 0.0 { max[1] } else { min[1] };
-            positive[2] = if plane.normal.z >= 0.0 { max[2] } else { min[2] };
+            positive[0] = if plane.normal.x >= 0.0 {
+                max[0]
+            } else {
+                min[0]
+            };
+            positive[1] = if plane.normal.y >= 0.0 {
+                max[1]
+            } else {
+                min[1]
+            };
+            positive[2] = if plane.normal.z >= 0.0 {
+                max[2]
+            } else {
+                min[2]
+            };
             if plane.distance_to_point(positive) < 0.0 {
                 return false;
             }
@@ -818,11 +830,7 @@ impl<'window> Renderer<'window> {
         self.chunk_meshes.insert(pos, gpu_mesh);
     }
 
-    fn draw_world_chunks<'a>(
-        &'a self,
-        pass: &mut wgpu::RenderPass<'a>,
-        frustum: &Frustum,
-    ) {
+    fn draw_world_chunks<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frustum: &Frustum) {
         for mesh in self.chunk_meshes.values() {
             if mesh.index_count == 0 {
                 continue;
@@ -836,7 +844,11 @@ impl<'window> Renderer<'window> {
         }
     }
 
-    pub fn update_highlight(&mut self, bounds: Option<([f32; 3], [f32; 3])>, breaking_progress: f32) {
+    pub fn update_highlight(
+        &mut self,
+        bounds: Option<([f32; 3], [f32; 3])>,
+        breaking_progress: f32,
+    ) {
         self.highlight_vertices.clear();
 
         if let Some((min, max)) = bounds {
@@ -1035,11 +1047,36 @@ impl<'window> Renderer<'window> {
             let scale = 0.25; // Small item size
             let origin = Vector3::new(0.0, 0.0, 0.0);
 
-            // Get the block type to render (for tools, use stone as placeholder; for materials, use wood)
+            // Get the block type to render based on item type
             let block_to_render = match entity.item {
                 crate::item::ItemType::Block(block) => block,
-                crate::item::ItemType::Tool(_, _) => crate::block::BlockType::Stone, // TODO: Tool models
-                crate::item::ItemType::Material(_) => crate::block::BlockType::Wood, // TODO: Material models
+                crate::item::ItemType::Tool(ref tool, _) => {
+                    // Use a representative block based on tool material tier
+                    match tool {
+                        crate::item::ToolType::WoodenPickaxe
+                        | crate::item::ToolType::WoodenAxe
+                        | crate::item::ToolType::WoodenShovel
+                        | crate::item::ToolType::WoodenSword => crate::block::BlockType::Wood,
+                        crate::item::ToolType::StonePickaxe
+                        | crate::item::ToolType::StoneAxe
+                        | crate::item::ToolType::StoneShovel
+                        | crate::item::ToolType::StoneSword => crate::block::BlockType::Stone,
+                        crate::item::ToolType::IronPickaxe
+                        | crate::item::ToolType::IronAxe
+                        | crate::item::ToolType::IronShovel
+                        | crate::item::ToolType::IronSword => crate::block::BlockType::IronOre,
+                        crate::item::ToolType::DiamondPickaxe
+                        | crate::item::ToolType::DiamondAxe
+                        | crate::item::ToolType::DiamondShovel
+                        | crate::item::ToolType::DiamondSword => {
+                            crate::block::BlockType::CaveCrystal
+                        }
+                    }
+                }
+                crate::item::ItemType::Material(ref mat) => match mat {
+                    crate::item::MaterialType::Plank => crate::block::BlockType::Wood,
+                    crate::item::MaterialType::Stick => crate::block::BlockType::Torch,
+                },
             };
             let mut item_mesh = mesh::generate_block_mesh(block_to_render, origin, scale);
 
@@ -1181,7 +1218,10 @@ impl<'window> Renderer<'window> {
             // Draw item entities
             if self.entity_index_count > 0 {
                 pass.set_vertex_buffer(0, self.entity_vertex_buffer.slice(..));
-                pass.set_index_buffer(self.entity_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(
+                    self.entity_index_buffer.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
                 pass.draw_indexed(0..self.entity_index_count, 0, 0..1);
             }
 

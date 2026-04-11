@@ -76,7 +76,11 @@ impl CraftingSystem {
         }
     }
 
-    fn matches_shaped(&self, shape: &[Vec<Option<RecipeIngredient>>], grid: &[Option<ItemType>; 9]) -> bool {
+    fn matches_shaped(
+        &self,
+        shape: &[Vec<Option<RecipeIngredient>>],
+        grid: &[Option<ItemType>; 9],
+    ) -> bool {
         // Convert 1D grid to 2D
         let grid_2d: Vec<Vec<Option<ItemType>>> = vec![
             vec![grid[0], grid[1], grid[2]],
@@ -177,10 +181,7 @@ impl CraftingSystem {
 
         // 2 Planks → 4 Sticks (vertical pattern)
         self.recipes.push(Recipe {
-            pattern: RecipePattern::Shaped(vec![
-                vec![Some(M(Plank))],
-                vec![Some(M(Plank))],
-            ]),
+            pattern: RecipePattern::Shaped(vec![vec![Some(M(Plank))], vec![Some(M(Plank))]]),
             output: ItemType::Material(Stick),
             output_count: 4,
         });
@@ -222,7 +223,7 @@ impl CraftingSystem {
         self.recipes.push(Recipe {
             pattern: RecipePattern::Shaped(vec![
                 vec![Some(M(Plank)), Some(M(Plank))],
-                vec![Some(M(Plank)), None],
+                vec![Some(M(Plank)), Some(M(Stick))],
                 vec![None, Some(M(Stick))],
             ]),
             output: ItemType::Tool(WoodenAxe, WoodenAxe.max_durability()),
@@ -233,7 +234,7 @@ impl CraftingSystem {
         self.recipes.push(Recipe {
             pattern: RecipePattern::Shaped(vec![
                 vec![Some(B(Stone)), Some(B(Stone))],
-                vec![Some(M(Stick)), None],
+                vec![Some(B(Stone)), Some(M(Stick))],
                 vec![Some(M(Stick)), None],
             ]),
             output: ItemType::Tool(StoneAxe, StoneAxe.max_durability()),
@@ -264,10 +265,7 @@ impl CraftingSystem {
 
         // Torch: 1 coal + 1 stick → 4 torches
         self.recipes.push(Recipe {
-            pattern: RecipePattern::Shaped(vec![
-                vec![Some(B(CoalOre))],
-                vec![Some(M(Stick))],
-            ]),
+            pattern: RecipePattern::Shaped(vec![vec![Some(B(CoalOre))], vec![Some(M(Stick))]]),
             output: ItemType::Block(Torch),
             output_count: 4,
         });
